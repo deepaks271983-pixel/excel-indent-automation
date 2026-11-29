@@ -1,0 +1,245 @@
+"""
+Indent Automation — കണക്കുകളുടെയും ഫയൽ സുരക്ഷയുടെയും tests.
+
+Run:  python -m unittest discover -s tests -v
+"""
+
+import hashlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from openpyxl import Workbook, load_workbook
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import indent_automation as ia  # noqa: E402
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class TestPureCalculations(unittest.TestCase):
+    """1. അടിസ്ഥാന കണക്കുകൾ"""
+
+    def test_required_stock_default_15_days(self):
+        self.assertEqual(ia.calculate_required_stock(40), 600)
+        self.assertEqual(ia.DEFAULT_TARGET_DAYS, 15)
+
+    def test_required_stock_custom_days(self):
+        self.assertEqual(ia.calculate_required_stock(12.5, 20), 250)
+
+    def test_indent_when_stock_short(self):
+        self.assertEqual(ia.calculate_suggested_indent(600, 350), 250)
+
+    def test_indent_never_negative(self):
+        self.assertEqual(ia.calculate_suggested_indent(375, 500), 0)
+
+    def test_indent_exact_match_is_zero(self):
+        self.assertEqual(ia.calculate_suggested_indent(225, 225), 0)
+
+    def test_zero_stock(self):
+        row = ia.calculate_row(ia.Product("X", 10, 0))
+        self.assertEqual(row["suggested_indent"], 150)
+        self.assertEqual(row["status"], "URGENT")
+
+    def test_zero_sales(self):
+        row = ia.calculate_row(ia.Product("X", 0, 50))
+        self.assertEqual(row["required_stock"], 0)
+        self.assertEqual(row["suggested_indent"], 0)
+        self.assertIsNone(row["stock_cover"])
+        self.assertEqual(row["status"], "OK")
+
+    def test_status_rules(self):
+        self.assertEqual(ia.calculate_status(0, 20, 15), "OK")
+        self.assertEqual(ia.calculate_status(10, 10, 15), "ORDER")   # 10 >= 7.5
+        self.assertEqual(ia.calculate_status(10, 5, 15), "URGENT")   # 5 < 7.5
+
+    def test_per_product_target_days_override(self):
+        row = ia.calculate_row(ia.Product("X", 10, 100, target_days=30), default_days=15)
+        self.assertEqual(row["required_stock"], 300)
+        self.assertEqual(row["suggested_indent"], 200)
+
+    def test_sample_data_expected_values(self):
+        expected = {  # name: (required, indent, status)
+            "Rice (Matta) 5kg": (600, 250, "ORDER"),
+            "Coconut Oil 1L": (375, 0, "OK"),
+            "Sugar 1kg": (450, 330, "URGENT"),
+            "Tea Powder 250g": (270, 0, "OK"),
+            "Wheat Flour (Atta) 5kg": (330, 240, "URGENT"),
+            "Toor Dal 1kg": (225, 0, "OK"),
+            "Milk Powder 500g": (187.5, 67.5, "ORDER"),
+            "Salt 1kg": (300, 0, "OK"),
+            "Bath Soap 100g": (525, 225, "ORDER"),
+            "Detergent Powder 1kg": (150, 150, "URGENT"),
+        }
+        self.assertEqual(len(ia.SAMPLE_PRODUCTS), 10)
+        total = 0
+        for name, avg, stock in ia.SAMPLE_PRODUCTS:
+            row = ia.calculate_row(ia.Product(name, avg, stock))
+            self.assertEqual((row["required_stock"], row["suggested_indent"], row["status"]),
+                             expected[name], name)
+            total += row["suggested_indent"]
+        self.assertEqual(total, 1262.5)
+
+
+class TestFileSafety(unittest.TestCase):
+    """2. ഒരിക്കലും overwrite ചെയ്യുന്നില്ല"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_safe_output_path_increments(self):
+        p = self.tmp / "r.xlsx"
+        self.assertEqual(ia.safe_output_path(p), p)
+        p.write_bytes(b"orig")
+        self.assertEqual(ia.safe_output_path(p).name, "r_1.xlsx")
+        (self.tmp / "r_1.xlsx").write_bytes(b"x")
+        self.assertEqual(ia.safe_output_path(p).name, "r_2.xlsx")
+
+    def test_existing_output_is_preserved(self):
+        sample = ia.create_sample_input(self.tmp / "in.xlsx")
+        out = self.tmp / "report.xlsx"
+        out.write_bytes(b"do not touch")
+        saved = ia.run(sample, out, 15)
+        self.assertEqual(out.read_bytes(), b"do not touch")
+        self.assertEqual(saved.name, "report_1.xlsx")
+
+    def test_input_file_unchanged(self):
+        sample = ia.create_sample_input(self.tmp / "in.xlsx")
+        before = sha256(sample)
+        ia.run(sample, self.tmp / "out.xlsx", 15)
+        self.assertEqual(sha256(sample), before)
+
+    def test_create_sample_does_not_overwrite(self):
+        p = self.tmp / "s.xlsx"
+        ia.create_sample_input(p)
+        before = sha256(p)
+        ia.create_sample_input(p)
+        self.assertEqual(sha256(p), before)
+
+    def test_output_equal_to_input_rejected(self):
+        sample = ia.create_sample_input(self.tmp / "in.xlsx")
+        with self.assertRaises(ValueError):
+            ia.run(sample, sample, 15)
+
+
+class TestInputReading(unittest.TestCase):
+    """3. ഇൻപുട്ട് വായന"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _write(self, rows):
+        wb = Workbook()
+        for r in rows:
+            wb.active.append(r)
+        p = self.tmp / "in.xlsx"
+        wb.save(p)
+        return p
+
+    def test_reads_sample(self):
+        products = ia.read_products(ia.create_sample_input(self.tmp / "s.xlsx"))
+        self.assertEqual(len(products), 10)
+        self.assertEqual(products[0].name, "Rice (Matta) 5kg")
+
+    def test_header_aliases_and_target_days_column(self):
+        p = self._write([["Item", "Daily Sales", "Stock", "Target Days"],
+                         ["A", 5, 10, 30], ["B", 2, 1, None], [None, None, None, None]])
+        products = ia.read_products(p)
+        self.assertEqual(len(products), 2)
+        self.assertEqual(products[0].target_days, 30)
+        self.assertIsNone(products[1].target_days)
+
+    def test_negative_rejected(self):
+        p = self._write([["Product Name", "Average Daily Sales", "Current Stock"], ["A", -1, 10]])
+        with self.assertRaises(ValueError):
+            ia.read_products(p)
+
+    def test_missing_header_rejected(self):
+        p = self._write([["foo", "bar"], [1, 2]])
+        with self.assertRaises(ValueError):
+            ia.read_products(p)
+
+
+class TestWorkbookFormulas(unittest.TestCase):
+    """4. Excel formulas ശരിയായി എഴുതിയിട്ടുണ്ടോ"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        products = [ia.Product(n, a, s) for n, a, s in ia.SAMPLE_PRODUCTS]
+        cls.path = ia.save_new_workbook(ia.build_report(products), cls.tmp / "r.xlsx")
+        cls.wb = load_workbook(cls.path)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_sheets(self):
+        self.assertEqual(self.wb.sheetnames, ["Dashboard", "Indent", "Summary", "Settings"])
+
+    def test_formulas_row5(self):
+        ws = self.wb["Indent"]
+        self.assertEqual(ws["E5"].value, "=Settings!$B$4")
+        self.assertEqual(ws["F5"].value, "=C5*E5")
+        self.assertEqual(ws["G5"].value, "=MAX(0,F5-D5)")
+        self.assertEqual(self.wb["Settings"]["B4"].value, 15)
+
+    def test_charts_present(self):
+        self.assertEqual(len(self.wb["Dashboard"]._charts), 2)
+        self.assertEqual(len(self.wb["Summary"]._charts), 1)
+
+
+@unittest.skipUnless(shutil.which("soffice") or shutil.which("libreoffice"), "LibreOffice ഇല്ല")
+class TestRecalculatedValues(unittest.TestCase):
+    """5. LibreOffice ഉപയോഗിച്ച് formulas കണക്കാക്കി Python ഫലവുമായി ഒത്തുനോക്കുന്നു"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        products = [ia.Product(n, a, s) for n, a, s in ia.SAMPLE_PRODUCTS]
+        src = ia.save_new_workbook(ia.build_report(products), cls.tmp / "src" / "r.xlsx")
+        outdir = cls.tmp / "calc"
+        exe = shutil.which("soffice") or shutil.which("libreoffice")
+        subprocess.run([exe, "--headless", f"-env:UserInstallation=file://{cls.tmp}/lo",
+                        "--convert-to", "xlsx", "--outdir", str(outdir), str(src)],
+                       check=True, capture_output=True, timeout=180)
+        cls.wb = load_workbook(outdir / "r.xlsx", data_only=True)
+        cls.products = products
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_each_row_matches_python(self):
+        ws = self.wb["Indent"]
+        for i, p in enumerate(self.products):
+            r = ia.FIRST_DATA_ROW + i
+            exp = ia.calculate_row(p)
+            self.assertAlmostEqual(ws[f"F{r}"].value, exp["required_stock"], msg=p.name)
+            self.assertAlmostEqual(ws[f"G{r}"].value, exp["suggested_indent"], msg=p.name)
+            self.assertEqual(ws[f"I{r}"].value, exp["status"], msg=p.name)
+
+    def test_summary_values(self):
+        ws = self.wb["Summary"]
+        self.assertEqual(ws["B5"].value, 10)
+        self.assertAlmostEqual(ws["B9"].value, 1262.5)
+        self.assertEqual(ws["B10"].value, 6)
+        self.assertEqual(ws["B12"].value, 3)
+        self.assertEqual(ws["B15"].value, "Sugar 1kg")
+        self.assertEqual(self.wb["Dashboard"]["E5"].value, ws["B9"].value)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
