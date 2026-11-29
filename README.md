@@ -45,7 +45,7 @@ excel-indent-automation/
 ├── sample_data/
 │   └── products_sample.xlsx      # 10 ഉൽപ്പന്നങ്ങളുടെ sample ഇൻപുട്ട്
 ├── tests/
-│   └── test_calculations.py      # കണക്കുകളുടെ tests (24 എണ്ണം)
+│   └── test_calculations.py      # കണക്കുകളുടെ tests (26 എണ്ണം)
 ├── output/                       # ഉണ്ടാക്കുന്ന റിപ്പോർട്ടുകൾ ഇവിടെ (git-ൽ ഇല്ല)
 ├── requirements.txt
 └── README.md
@@ -86,6 +86,18 @@ python indent_automation.py --create-sample
 - **Target Stock Days** ഒഴിച്ചിട്ടാൽ default ആയ 15 (അല്ലെങ്കിൽ `--target-days` മൂല്യം) എടുക്കും.
 - ഒഴിഞ്ഞ വരികൾ ഒഴിവാക്കും. നെഗറ്റീവ് സംഖ്യകളോ അക്ഷരങ്ങളോ ഉണ്ടെങ്കിൽ വരി നമ്പർ സഹിതം പിശക് കാണിക്കും.
 
+#### 'Sale Qty' (മൊത്തം വിൽപ്പന) മാത്രമുള്ള ഫയലുകൾ
+ചില ഫയലുകളിൽ ദിവസ ശരാശരിക്ക് പകരം ഒരു കാലയളവിലെ **മൊത്തം വിൽപ്പന** (`Sale Qty`)
+ആയിരിക്കും. അങ്ങനെയെങ്കിൽ ആ വിൽപ്പന എത്ര ദിവസത്തേതാണെന്ന് `--sales-days` ഉപയോഗിച്ച് നൽകുക:
+
+```bash
+python indent_automation.py -i ZCF_Indent.xlsx -s 210 -d 20   # 7 മാസം = 210 ദിവസം
+```
+Average Daily Sales = Sale Qty ÷ 210. `Code`, `Ctgry` പോലുള്ള മറ്റ് കോളങ്ങൾ
+അവഗണിക്കും. താഴെയുള്ള "Stock Value" പോലുള്ള total വരികളും ഒഴിവാക്കും.
+`--sales-days` നൽകാൻ മറന്നാൽ പ്രോഗ്രാം അത് ചോദിച്ച് പിശക് കാണിക്കും. തെറ്റായ
+കണക്ക് ഉണ്ടാക്കില്ല.
+
 ### ഘട്ടം 4: റിപ്പോർട്ട് ഉണ്ടാക്കുക
 ```bash
 python indent_automation.py -i my_stock.xlsx
@@ -97,6 +109,7 @@ python indent_automation.py -i my_stock.xlsx --target-days 20 -o reports/june.xl
 | `-i`, `--input` | ഇൻപുട്ട് Excel ഫയൽ |
 | `-o`, `--output` | ഔട്ട്പുട്ട് ഫയലിന്റെ പേര് |
 | `-d`, `--target-days` | Target Stock Days (default 15) |
+| `-s`, `--sales-days` | ഇൻപുട്ടിലെ `Sale Qty` എത്ര ദിവസത്തെ വിൽപ്പനയാണ് |
 | `--create-sample` | Sample ഇൻപുട്ട് മാത്രം ഉണ്ടാക്കുക |
 
 ### ഘട്ടം 5: Excel-ൽ റിപ്പോർട്ട് തുറക്കുക

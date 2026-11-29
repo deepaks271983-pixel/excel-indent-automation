@@ -215,6 +215,8 @@ HEADER_ALIASES = {
     "avg": {"average daily sales", "avg daily sales", "avg sales", "daily sales", "average sales"},
     "stock": {"current stock", "stock", "closing stock", "stock on hand", "qty in stock"},
     "days": {"target stock days", "target days", "stock days"},
+    # ഒരു കാലയളവിലെ മൊത്തം വിൽപ്പന (--sales-days ഉപയോഗിച്ച് ദിവസ ശരാശരി ആക്കും)
+    "period_sales": {"sale qty", "sales qty", "sale quantity", "sales quantity", "total sales", "total sale qty"},
 }
 
 
@@ -234,8 +236,12 @@ def _to_number(value, field: str, row: int) -> float:
     return num
 
 
-def read_products(path: Path) -> list[Product]:
-    """ഇൻപുട്ട് Excel read-only ആയി വായിക്കുന്നു. ഫയൽ save ചെയ്യുന്നില്ല."""
+def read_products(path: Path, sales_days: Optional[float] = None) -> list[Product]:
+    """ഇൻപുട്ട് Excel read-only ആയി വായിക്കുന്നു. ഫയൽ save ചെയ്യുന്നില്ല.
+
+    'Average Daily Sales' ഇല്ലാതെ 'Sale Qty' (ഒരു കാലയളവിലെ മൊത്തം വിൽപ്പന) മാത്രമുള്ള
+    ഫയലുകൾക്ക് sales_days നൽകണം: Average Daily Sales = Sale Qty ÷ sales_days.
+    """
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
         ws = wb.active
@@ -253,14 +259,21 @@ def read_products(path: Path) -> list[Product]:
             for field, aliases in HEADER_ALIASES.items():
                 if key in aliases and field not in found:
                     found[field] = c
-        if {"name", "avg", "stock"} <= found.keys():
+        if {"name", "stock"} <= found.keys() and ({"avg", "period_sales"} & found.keys()):
             col, header_idx = found, idx
             break
     if col is None:
         raise ValueError(
-            "Header കണ്ടെത്താനായില്ല. 'Product Name', 'Average Daily Sales', "
-            "'Current Stock' എന്നീ കോളങ്ങൾ ആവശ്യമാണ്."
+            "Header കണ്ടെത്താനായില്ല. 'Product Name', 'Current Stock', കൂടാതെ "
+            "'Average Daily Sales' അല്ലെങ്കിൽ 'Sale Qty' എന്നീ കോളങ്ങൾ ആവശ്യമാണ്."
         )
+    use_period = "avg" not in col
+    if use_period and not sales_days:
+        raise ValueError(
+            "ഫയലിൽ 'Average Daily Sales' ഇല്ല, 'Sale Qty' മാത്രമേയുള്ളൂ. ആ വിൽപ്പന എത്ര "
+            "ദിവസത്തേതാണെന്ന് --sales-days ഉപയോഗിച്ച് നൽകുക (ഉദാ: 7 മാസം = --sales-days 210)."
+        )
+    sales_key = "period_sales" if use_period else "avg"
 
     products: list[Product] = []
     for offset, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
@@ -268,6 +281,9 @@ def read_products(path: Path) -> list[Product]:
         name = get("name")
         if name is None or not str(name).strip():
             continue  # ഒഴിഞ്ഞ വരി ഒഴിവാക്കുന്നു
+        if get(sales_key) in (None, "") and get("stock") in (None, ""):
+            continue  # "Stock Value" പോലുള്ള total/കുറിപ്പ് വരികൾ ഒഴിവാക്കുന്നു
+        sales = _to_number(get(sales_key), "Sale Qty" if use_period else "Average Daily Sales", offset)
         days_raw = get("days")
         days = None
         if days_raw not in (None, ""):
@@ -275,7 +291,7 @@ def read_products(path: Path) -> list[Product]:
         products.append(
             Product(
                 name=str(name).strip(),
-                avg_daily_sales=_to_number(get("avg"), "Average Daily Sales", offset),
+                avg_daily_sales=sales / sales_days if use_period else sales,
                 current_stock=_to_number(get("stock"), "Current Stock", offset),
                 target_days=days,
             )
@@ -581,7 +597,8 @@ def print_console_report(products: list[Product], target_days: float) -> list[di
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-def run(input_path: Optional[Path], output_path: Optional[Path], target_days: float) -> Path:
+def run(input_path: Optional[Path], output_path: Optional[Path], target_days: float,
+        sales_days: Optional[float] = None) -> Path:
     print("Step 1/4 ▶ ഇൻപുട്ട് ഫയൽ തയ്യാറാക്കുന്നു...")
     if input_path is None:
         input_path = create_sample_input(DEFAULT_SAMPLE_PATH)
@@ -590,7 +607,9 @@ def run(input_path: Optional[Path], output_path: Optional[Path], target_days: fl
         raise FileNotFoundError(f"ഇൻപുട്ട് ഫയൽ കണ്ടില്ല: {input_path}")
 
     print(f"Step 2/4 ▶ ഡാറ്റ വായിക്കുന്നു (read-only): {input_path}")
-    products = read_products(input_path)
+    products = read_products(input_path, sales_days)
+    if sales_days:
+        print(f"          Average Daily Sales = Sale Qty ÷ {sales_days:g} ദിവസം")
     print(f"          {len(products)} ഉൽപ്പന്നങ്ങൾ കണ്ടെത്തി.")
 
     print(f"Step 3/4 ▶ കണക്കുകൂട്ടുന്നു (Target Stock Days = {target_days:g})...")
@@ -616,16 +635,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("-o", "--output", type=Path, help="ഔട്ട്പുട്ട് .xlsx (default: output/indent_report_<time>.xlsx)")
     parser.add_argument("-d", "--target-days", type=float, default=DEFAULT_TARGET_DAYS,
                         help=f"Target Stock Days (default {DEFAULT_TARGET_DAYS})")
+    parser.add_argument("-s", "--sales-days", type=float,
+                        help="ഇൻപുട്ടിൽ 'Sale Qty' (മൊത്തം വിൽപ്പന) ആണെങ്കിൽ അത് എത്ര ദിവസത്തേത് (ഉദാ: 210)")
     parser.add_argument("--create-sample", action="store_true", help="Sample input ഫയൽ മാത്രം ഉണ്ടാക്കുക")
     args = parser.parse_args(argv)
 
     if args.target_days <= 0:
         parser.error("--target-days 0-ൽ കൂടുതലായിരിക്കണം")
+    if args.sales_days is not None and args.sales_days <= 0:
+        parser.error("--sales-days 0-ൽ കൂടുതലായിരിക്കണം")
     try:
         if args.create_sample:
             create_sample_input(DEFAULT_SAMPLE_PATH)
             return 0
-        run(args.input, args.output, args.target_days)
+        run(args.input, args.output, args.target_days, args.sales_days)
         return 0
     except (ValueError, FileNotFoundError) as exc:
         print(f"❌ പിശക്: {exc}", file=sys.stderr)

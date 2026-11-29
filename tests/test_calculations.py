@@ -166,6 +166,21 @@ class TestInputReading(unittest.TestCase):
         with self.assertRaises(ValueError):
             ia.read_products(p)
 
+    def test_period_sales_with_sales_days(self):
+        p = self._write([["Code", "Product name", "Stock", "Sale Qty"],
+                         ["X1", "A", 10, 210], ["X2", "B", 0, 420],
+                         [None, None, None, None], [None, "Stock Value", None, None]])
+        products = ia.read_products(p, sales_days=210)
+        self.assertEqual([x.name for x in products], ["A", "B"])  # total വരി ഒഴിവാക്കി
+        self.assertEqual(products[0].avg_daily_sales, 1)
+        self.assertEqual(products[1].avg_daily_sales, 2)
+        self.assertEqual(ia.calculate_row(products[1], 20)["suggested_indent"], 40)
+
+    def test_period_sales_requires_sales_days(self):
+        p = self._write([["Product name", "Stock", "Sale Qty"], ["A", 10, 210]])
+        with self.assertRaises(ValueError):
+            ia.read_products(p)
+
     def test_missing_header_rejected(self):
         p = self._write([["foo", "bar"], [1, 2]])
         with self.assertRaises(ValueError):
