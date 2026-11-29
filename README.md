@@ -45,7 +45,7 @@ excel-indent-automation/
 ├── sample_data/
 │   └── products_sample.xlsx      # 10 ഉൽപ്പന്നങ്ങളുടെ sample ഇൻപുട്ട്
 ├── tests/
-│   └── test_calculations.py      # കണക്കുകളുടെ tests (26 എണ്ണം)
+│   └── test_calculations.py      # കണക്കുകളുടെ tests (32 എണ്ണം)
 ├── output/                       # ഉണ്ടാക്കുന്ന റിപ്പോർട്ടുകൾ ഇവിടെ (git-ൽ ഇല്ല)
 ├── requirements.txt
 └── README.md
@@ -98,6 +98,22 @@ Average Daily Sales = Sale Qty ÷ 210. `Code`, `Ctgry` പോലുള്ള മ
 `--sales-days` നൽകാൻ മറന്നാൽ പ്രോഗ്രാം അത് ചോദിച്ച് പിശക് കാണിക്കും. തെറ്റായ
 കണക്ക് ഉണ്ടാക്കില്ല.
 
+#### നേരത്തെ ഇട്ട Indent-മായി താരതമ്യം (Comparison)
+ഇൻപുട്ട് ഫയലിൽ **`Indent`** എന്ന കോളം ഉണ്ടെങ്കിൽ (`Existing Indent`, `Planned Indent`,
+`Indent Qty` എന്നീ പേരുകളും സ്വീകരിക്കും), റിപ്പോർട്ടിൽ ഈ 3 കോളങ്ങൾ സ്വയം ചേരും:
+
+| കോളം | Formula | അർത്ഥം |
+|---|---|---|
+| **Existing Indent** | ഇൻപുട്ട് | ഫയലിൽ നേരത്തെ ഇട്ട Indent |
+| **Difference (Calc − Existing)** | `=IF(J5="","-",G5-J5)` | + ആണെങ്കിൽ കുറവ്, − ആണെങ്കിൽ അധികം |
+| **Remark** | `=IF(J5="","-",IF(ABS(K5)<0.5,"MATCH",IF(K5>0,"INCREASE","REDUCE")))` | 🟢 MATCH / 🔴 INCREASE / 🟠 REDUCE |
+
+Summary sheet-ൽ "Comparison" എന്ന ഭാഗത്ത് മൊത്തം Existing Indent, Excess Qty (കുറയ്ക്കാവുന്നത്),
+Shortfall Qty (കൂട്ടേണ്ടത്), REDUCE / INCREASE / MATCH ഉൽപ്പന്നങ്ങളുടെ എണ്ണം എന്നിവ കാണാം.
+Dashboard-ലെ രണ്ടാമത്തെ chart "Calculated vs Existing Indent" ആയി മാറും.
+
+⚠️ Current Stock ആയി എടുക്കുന്നത് `Stock` കോളം മാത്രമാണ്, `Total Stock` (Stock + Indent) അല്ല.
+
 ### ഘട്ടം 4: റിപ്പോർട്ട് ഉണ്ടാക്കുക
 ```bash
 python indent_automation.py -i my_stock.xlsx
@@ -117,6 +133,8 @@ python indent_automation.py -i my_stock.xlsx --target-days 20 -o reports/june.xl
 
 1. **Dashboard** — KPI കാർഡുകൾ (Total Products, Total Indent, Products to Order,
    Urgent Products), *Current vs Required Stock* bar chart, *Suggested Indent* chart.
+   ഉൽപ്പന്നങ്ങൾ 15-ൽ കൂടുതലാണെങ്കിൽ charts-ൽ Indent ഏറ്റവും കൂടിയ **Top 15** മാത്രം
+   (LARGE/INDEX/MATCH formulas — ഡാറ്റ മാറിയാൽ ഇവയും മാറും).
 2. **Indent** — ഓരോ ഉൽപ്പന്നത്തിന്റെയും മുഴുവൻ കണക്കും **live Excel formulas** ആയി.
    Status-ന് നിറം (പച്ച/മഞ്ഞ/ചുവപ്പ്), Indent-ന് data bars, filter, freeze panes, TOTAL വരി.
 3. **Summary** — മൊത്തം സ്റ്റോക്ക്, മൊത്തം Indent, Status അനുസരിച്ചുള്ള എണ്ണവും അളവും,
@@ -170,6 +188,7 @@ python -m unittest discover -s tests -v
 | `TestFileSafety` | Overwrite ഇല്ല, ഇൻപുട്ട് ഫയലിന്റെ SHA-256 മാറുന്നില്ല, input = output തടയൽ |
 | `TestInputReading` | Header aliases, optional Target Days, നെഗറ്റീവ് / header ഇല്ലാത്ത ഫയലുകൾ നിരസിക്കൽ |
 | `TestWorkbookFormulas` | Sheets, ശരിയായ formulas, charts |
+| `TestComparison`, `TestComparisonRecalculated` | Existing Indent വായന, Difference/Remark, Summary comparison കണക്കുകൾ (LibreOffice recalc) |
 | `TestRecalculatedValues` | LibreOffice ഉപയോഗിച്ച് formulas കണക്കാക്കി Python ഫലവുമായി ഒത്തുനോക്കുന്നു (LibreOffice ഇല്ലെങ്കിൽ skip) |
 
 ---

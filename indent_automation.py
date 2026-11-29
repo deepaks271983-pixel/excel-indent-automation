@@ -96,6 +96,15 @@ COLUMNS = [
     ("Stock Cover (Days)", 13),
     ("Status", 11),
 ]
+# ഇൻപുട്ടിൽ "Indent" കോളം ഉണ്ടെങ്കിൽ മാത്രം ചേർക്കുന്ന comparison കോളങ്ങൾ (J, K, L)
+COMPARE_COLUMNS = [
+    ("Existing Indent", 13),
+    ("Difference (Calc − Existing)", 15),
+    ("Remark", 12),
+]
+MATCH_TOLERANCE = 0.5  # വ്യത്യാസം ±0.5-നുള്ളിൽ ആണെങ്കിൽ MATCH
+CHART_TOP_N = 15        # Dashboard charts-ൽ Indent ഏറ്റവും കൂടിയ 15 ഉൽപ്പന്നങ്ങൾ
+RANK_KEY_COL = "Z"      # Indent sheet-ലെ hidden helper (ഒരേ Indent ഉള്ളവയെ വേർതിരിക്കാൻ)
 
 # Settings sheet: target-days cell
 SETTINGS_SHEET = "Settings"
@@ -111,6 +120,7 @@ class Product:
     avg_daily_sales: float
     current_stock: float
     target_days: Optional[float] = None  # None => Settings-ലെ default
+    existing_indent: Optional[float] = None  # ഇൻപുട്ട് ഫയലിൽ നേരത്തെ ഇട്ട Indent (ഉണ്ടെങ്കിൽ)
 
 
 def calculate_required_stock(avg_daily_sales: float, target_days: float = DEFAULT_TARGET_DAYS) -> float:
@@ -137,6 +147,17 @@ def calculate_status(indent: float, cover: Optional[float], target_days: float) 
     return "ORDER"
 
 
+def calculate_comparison(suggested: float, existing: Optional[float]) -> tuple[Optional[float], str]:
+    """Difference = Suggested − Existing.
+    INCREASE = കൂടുതൽ വേണം, REDUCE = നേരത്തെ ഇട്ടത് കൂടുതലാണ്, MATCH = ഏകദേശം തുല്യം."""
+    if existing is None:
+        return None, "-"
+    diff = suggested - existing
+    if abs(diff) < MATCH_TOLERANCE:
+        return diff, "MATCH"
+    return diff, "INCREASE" if diff > 0 else "REDUCE"
+
+
 def calculate_row(p: Product, default_days: float = DEFAULT_TARGET_DAYS) -> dict:
     days = p.target_days if p.target_days is not None else default_days
     required = calculate_required_stock(p.avg_daily_sales, days)
@@ -151,6 +172,9 @@ def calculate_row(p: Product, default_days: float = DEFAULT_TARGET_DAYS) -> dict
         "suggested_indent": indent,
         "stock_cover": cover,
         "status": calculate_status(indent, cover, days),
+        "existing_indent": p.existing_indent,
+        "difference": calculate_comparison(indent, p.existing_indent)[0],
+        "remark": calculate_comparison(indent, p.existing_indent)[1],
     }
 
 
@@ -215,6 +239,8 @@ HEADER_ALIASES = {
     "avg": {"average daily sales", "avg daily sales", "avg sales", "daily sales", "average sales"},
     "stock": {"current stock", "stock", "closing stock", "stock on hand", "qty in stock"},
     "days": {"target stock days", "target days", "stock days"},
+    # നേരത്തെ ഇട്ട Indent — comparison-ന് മാത്രം
+    "existing": {"indent", "existing indent", "current indent", "planned indent", "indent qty"},
     # ഒരു കാലയളവിലെ മൊത്തം വിൽപ്പന (--sales-days ഉപയോഗിച്ച് ദിവസ ശരാശരി ആക്കും)
     "period_sales": {"sale qty", "sales qty", "sale quantity", "sales quantity", "total sales", "total sale qty"},
 }
@@ -288,12 +314,17 @@ def read_products(path: Path, sales_days: Optional[float] = None) -> list[Produc
         days = None
         if days_raw not in (None, ""):
             days = _to_number(days_raw, "Target Stock Days", offset)
+        existing_raw = get("existing")
+        existing = None
+        if existing_raw not in (None, ""):
+            existing = _to_number(existing_raw, "Indent", offset)
         products.append(
             Product(
                 name=str(name).strip(),
                 avg_daily_sales=sales / sales_days if use_period else sales,
                 current_stock=_to_number(get("stock"), "Current Stock", offset),
                 target_days=days,
+                existing_indent=existing,
             )
         )
     if not products:
@@ -349,12 +380,14 @@ def _build_settings(wb: Workbook, target_days: float) -> None:
 
 def _build_indent_sheet(ws, products: list[Product]) -> int:
     """Indent sheet — എല്ലാ കണക്കുകളും Excel formulas ആയി. last data row തിരികെ നൽകും."""
-    last_col = get_column_letter(len(COLUMNS))
+    has_cmp = any(p.existing_indent is not None for p in products)
+    columns = COLUMNS + (COMPARE_COLUMNS if has_cmp else [])
+    last_col = get_column_letter(len(columns))
     _title(ws, "Stock Indent Report",
            f"Generated: {datetime.now():%d-%m-%Y %H:%M}  |  Blue = input, Black = formula",
            last_col)
 
-    for c, (header, width) in enumerate(COLUMNS, start=1):
+    for c, (header, width) in enumerate(columns, start=1):
         cell = ws.cell(row=HEADER_ROW, column=c, value=header)
         cell.font = HEADER_FONT
         cell.fill = HEADER_FILL
@@ -377,14 +410,21 @@ def _build_indent_sheet(ws, products: list[Product]) -> int:
             f'=IF(C{r}>0,D{r}/C{r},"-")',                    # Stock Cover
             f'=IF(G{r}<=0,"OK",IF(AND(C{r}>0,H{r}<E{r}/2),"URGENT","ORDER"))',
         ]
+        if has_cmp:
+            values += [
+                p.existing_indent,                                   # Existing Indent
+                f'=IF(J{r}="","-",G{r}-J{r})',                       # Difference
+                f'=IF(J{r}="","-",IF(ABS(K{r})<{MATCH_TOLERANCE},"MATCH",'
+                f'IF(K{r}>0,"INCREASE","REDUCE")))',                 # Remark
+            ]
         for c, v in enumerate(values, start=1):
             cell = ws.cell(row=r, column=c, value=v)
             cell.border = BORDER
             if i % 2:
                 cell.fill = PatternFill("solid", fgColor=ZEBRA)
-            if c in (3, 4) or (c == 5 and p.target_days is not None):
+            if c in (3, 4, 10) or (c == 5 and p.target_days is not None):
                 cell.font = INPUT_FONT
-            if c in (1, 9):
+            if c in (1, 9, 12):
                 cell.alignment = Alignment(horizontal="center")
         ws.cell(row=r, column=3).number_format = FMT_QTY
         ws.cell(row=r, column=4).number_format = FMT_QTY
@@ -393,14 +433,21 @@ def _build_indent_sheet(ws, products: list[Product]) -> int:
         ws.cell(row=r, column=7).number_format = FMT_QTY
         ws.cell(row=r, column=8).number_format = FMT_QTY
         ws.cell(row=r, column=7).font = BOLD
+        ws[f"{RANK_KEY_COL}{r}"] = f"=G{r}+ROW()/1000000000"  # Top-N ranking-ന് unique key
+        if has_cmp:
+            ws.cell(row=r, column=10).number_format = FMT_QTY
+            ws.cell(row=r, column=11).number_format = "+#,##0.0;-#,##0.0;0.0"
+            ws.cell(row=r, column=11).alignment = Alignment(horizontal="right")
 
     last = FIRST_DATA_ROW + len(products) - 1
     total = last + 1
     ws.cell(row=total, column=2, value="TOTAL")
-    for c in (3, 4, 6, 7):
+    for c in (3, 4, 6, 7) + ((10, 11) if has_cmp else ()):
         L = get_column_letter(c)
         ws.cell(row=total, column=c, value=f"=SUM({L}{FIRST_DATA_ROW}:{L}{last})").number_format = FMT_QTY
-    for c in range(1, len(COLUMNS) + 1):
+    if has_cmp:
+        ws.cell(row=total, column=11).number_format = "+#,##0.0;-#,##0.0;0.0"
+    for c in range(1, len(columns) + 1):
         cell = ws.cell(row=total, column=c)
         cell.font = BOLD
         cell.fill = PatternFill("solid", fgColor=LIGHT)
@@ -418,17 +465,28 @@ def _build_indent_sheet(ws, products: list[Product]) -> int:
         f"G{FIRST_DATA_ROW}:G{last}",
         DataBarRule(start_type="num", start_value=0, end_type="max", color="5B9BD5"),
     )
+    if has_cmp:
+        for text, bg, fg in (("REDUCE", "FCE4D6", "C65911"), ("INCREASE", "F8CBAD", "9C0006"),
+                             ("MATCH", "C6EFCE", "006100")):
+            ws.conditional_formatting.add(
+                f"L{FIRST_DATA_ROW}:L{last}",
+                CellIsRule(operator="equal", formula=[f'"{text}"'],
+                           fill=PatternFill("solid", fgColor=bg), font=Font(bold=True, color=fg)),
+            )
 
+    ws[f"{RANK_KEY_COL}{HEADER_ROW}"] = "RankKey"
+    ws.column_dimensions[RANK_KEY_COL].hidden = True
     ws.freeze_panes = ws.cell(row=FIRST_DATA_ROW, column=3)
     ws.auto_filter.ref = f"A{HEADER_ROW}:{last_col}{last}"
     ws.print_title_rows = f"{HEADER_ROW}:{HEADER_ROW}"
     ws.page_setup.orientation = "landscape"
     ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0  # നീളത്തിൽ ആവശ്യമുള്ളത്ര പേജുകൾ
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     return last
 
 
-def _build_summary(wb: Workbook, last: int) -> None:
+def _build_summary(wb: Workbook, last: int, has_cmp: bool = False) -> None:
     ws = wb.create_sheet("Summary")
     _title(ws, "Indent Summary", "എല്ലാ മൂല്യങ്ങളും Indent sheet-ൽ നിന്നുള്ള live formulas ആണ്", "D")
     rng = lambda L: f"Indent!{L}{FIRST_DATA_ROW}:{L}{last}"  # noqa: E731
@@ -471,7 +529,30 @@ def _build_summary(wb: Workbook, last: int) -> None:
     for row in ws.iter_rows(min_row=5, max_row=7, min_col=4, max_col=6):
         for cell in row:
             cell.border = BORDER
-    ws.column_dimensions["A"].width = 30
+    if has_cmp:
+        # Comparison block: A17:B24
+        ws["A17"], ws["B17"] = "Comparison (Existing vs Calculated)", "Value"
+        cmp_rows = [
+            ("Total Existing Indent", f"=SUM({rng('J')})", FMT_QTY),
+            ("Total Calculated Indent", "=B9", FMT_QTY),
+            ("Net Difference (Calc − Existing)", "=B19-B18", "+#,##0.0;-#,##0.0;0.0"),
+            ("Excess Qty (to reduce)", f'=-SUMIF({rng("K")},"<0")', FMT_QTY),
+            ("Shortfall Qty (to increase)", f'=SUMIF({rng("K")},">0")', FMT_QTY),
+            ("Products to REDUCE", f'=COUNTIF({rng("L")},"REDUCE")', FMT_INT),
+            ("Products to INCREASE", f'=COUNTIF({rng("L")},"INCREASE")', FMT_INT),
+            ("Products MATCH", f'=COUNTIF({rng("L")},"MATCH")', FMT_INT),
+        ]
+        for i, (label, formula, fmt) in enumerate(cmp_rows, start=18):
+            ws.cell(row=i, column=1, value=label).border = BORDER
+            cell = ws.cell(row=i, column=2, value=formula)
+            cell.number_format = fmt
+            cell.border = BORDER
+        for ref in ("A17", "B17"):
+            ws[ref].font = HEADER_FONT
+            ws[ref].fill = PatternFill("solid", fgColor="C55A11")
+            ws[ref].alignment = CENTER
+
+    ws.column_dimensions["A"].width = 34
     ws.column_dimensions["B"].width = 26
     ws.column_dimensions["C"].width = 4
     ws.column_dimensions["D"].width = 12
@@ -484,6 +565,7 @@ def _build_summary(wb: Workbook, last: int) -> None:
     pie.set_categories(Reference(ws, min_col=4, min_row=5, max_row=7))
     pie.dataLabels = DataLabelList()
     pie.dataLabels.showVal = True
+    pie.dataLabels.showSerName = pie.dataLabels.showCatName = pie.dataLabels.showLegendKey = False
     pie.height, pie.width = 7.5, 11
     ws.add_chart(pie, "D10")
 
@@ -508,7 +590,7 @@ def _kpi(ws, cell_range: str, label: str, formula: str, fmt: str, color: str) ->
     ws.row_dimensions[row + 1].height = 36
 
 
-def _build_dashboard(wb: Workbook, last: int) -> None:
+def _build_dashboard(wb: Workbook, last: int, has_cmp: bool = False) -> None:
     ws = wb.create_sheet("Dashboard", 0)
     _title(ws, "📦 Indent Dashboard", "ഒറ്റനോട്ടത്തിൽ സ്റ്റോക്ക് നില — Indent sheet മാറ്റിയാൽ സ്വയം പുതുക്കും", "P")
     for c in range(1, 17):
@@ -532,32 +614,76 @@ def _build_dashboard(wb: Workbook, last: int) -> None:
     ws["J7"].font = BOLD
     ws["L7"] = "=Summary!B15"
     ws["L7"].font = BOLD
+    if has_cmp:
+        ws["A8"] = ('="Existing Indent: "&TEXT(Summary!B18,"#,##0")&"   |   Excess (reduce): "'
+                    '&TEXT(Summary!B21,"#,##0")&" in "&Summary!B23&" products   |   Shortfall (increase): "'
+                    '&TEXT(Summary!B22,"#,##0")&" in "&Summary!B24&" products"')
+        ws["A8"].font = Font(bold=True, color="C55A11")
+        ws.merge_cells("A8:P8")
 
-    indent = wb["Indent"]
-    cats = Reference(indent, min_col=2, min_row=FIRST_DATA_ROW, max_row=last)
+    # --- Top-N helper table (R:W, hidden) — live formulas, Indent ഏറ്റവും കൂടിയവ ആദ്യം ---
+    n_products = last - FIRST_DATA_ROW + 1
+    top_n = min(CHART_TOP_N, n_products)
+    key_rng = f"Indent!${RANK_KEY_COL}${FIRST_DATA_ROW}:${RANK_KEY_COL}${last}"
+    col = lambda L: f"Indent!${L}${FIRST_DATA_ROW}:${L}${last}"  # noqa: E731
+    helper = [("R", "Rank Key", None), ("S", "Product", "B"), ("T", "Current Stock", "D"),
+              ("U", "Required Stock", "F"), ("V", "Suggested Indent", "G")]
+    if has_cmp:
+        helper.append(("W", "Existing Indent", "J"))
+    hdr = 4
+    for L, title, _ in helper:
+        ws[f"{L}{hdr}"] = title
+    for k in range(1, top_n + 1):
+        r = hdr + k
+        ws[f"R{r}"] = f"=LARGE({key_rng},{k})"
+        for L, _, src in helper[1:]:
+            ws[f"{L}{r}"] = f"=INDEX({col(src)},MATCH($R{r},{key_rng},0))"
+    for L, _, _ in helper:
+        ws.column_dimensions[L].hidden = True
+    h_last = hdr + top_n
+    cats = Reference(ws, min_col=19, min_row=hdr + 1, max_row=h_last)
+    suffix = f" (Top {top_n} by Indent)" if n_products > top_n else ""
 
     bar = BarChart()
     bar.type = "bar"
-    bar.title = "Current Stock vs Required Stock"
-    bar.y_axis.title = "Qty"
-    bar.add_data(Reference(indent, min_col=4, min_row=HEADER_ROW, max_row=last), titles_from_data=True)
-    bar.add_data(Reference(indent, min_col=6, min_row=HEADER_ROW, max_row=last), titles_from_data=True)
+    bar.title = "Current vs Required Stock" + suffix
+    bar.add_data(Reference(ws, min_col=20, min_row=hdr, max_row=h_last), titles_from_data=True)
+    bar.add_data(Reference(ws, min_col=21, min_row=hdr, max_row=h_last), titles_from_data=True)
     bar.set_categories(cats)
-    bar.height, bar.width = 9, 16
+    bar.x_axis.scaling.orientation = "maxMin"  # ഏറ്റവും കൂടിയത് മുകളിൽ
+    bar.height, bar.width = 13, 16
     bar.legend.position = "b"
-    ws.add_chart(bar, "A9")
+    bar.visible_cells_only = False  # helper കോളങ്ങൾ hidden ആണെങ്കിലും plot ചെയ്യാൻ
+    bar.x_axis.delete = False  # Excel-ൽ axis labels കാണിക്കാൻ
+    bar.y_axis.delete = False
+    bar.x_axis.tickLblSkip = 1  # എല്ലാ ഉൽപ്പന്ന പേരുകളും കാണിക്കാൻ
+    ws.add_chart(bar, "A10")
 
     ind = BarChart()
     ind.type = "bar"
-    ind.title = "Suggested Indent by Product"
-    ind.add_data(Reference(indent, min_col=7, min_row=HEADER_ROW, max_row=last), titles_from_data=True)
-    ind.set_categories(cats)
+    ind.title = ("Calculated vs Existing Indent" if has_cmp else "Suggested Indent") + suffix
+    ind.add_data(Reference(ws, min_col=22, min_row=hdr, max_row=h_last), titles_from_data=True)
+    if has_cmp:
+        ind.add_data(Reference(ws, min_col=23, min_row=hdr, max_row=h_last), titles_from_data=True)
+        ind.series[1].graphicalProperties.solidFill = "A5A5A5"
+        ind.legend.position = "b"
+    else:
+        ind.legend = None
     ind.series[0].graphicalProperties.solidFill = "C55A11"
+    ind.set_categories(cats)
+    ind.x_axis.scaling.orientation = "maxMin"
     ind.dataLabels = DataLabelList()
-    ind.dataLabels.showVal = True
-    ind.legend = None
-    ind.height, ind.width = 9, 13
-    ws.add_chart(ind, "I9")
+    ind.dataLabels.showVal = True  # value മാത്രം; പേര്/series പേര് വേണ്ട
+    ind.dataLabels.showSerName = False
+    ind.dataLabels.showCatName = False
+    ind.dataLabels.showLegendKey = False
+    ind.dataLabels.showPercent = False
+    ind.height, ind.width = 13, 14
+    ind.visible_cells_only = False  # helper കോളങ്ങൾ hidden ആണെങ്കിലും plot ചെയ്യാൻ
+    ind.x_axis.delete = False  # Excel-ൽ axis labels കാണിക്കാൻ
+    ind.y_axis.delete = False
+    ind.x_axis.tickLblSkip = 1  # എല്ലാ ഉൽപ്പന്ന പേരുകളും കാണിക്കാൻ
+    ws.add_chart(ind, "I10")
 
     ws.page_setup.orientation = "landscape"
     ws.page_setup.fitToWidth = 1
@@ -570,9 +696,10 @@ def build_report(products: list[Product], target_days: float = DEFAULT_TARGET_DA
     ws = wb.active
     ws.title = "Indent"
     last = _build_indent_sheet(ws, products)
-    _build_summary(wb, last)
+    has_cmp = any(p.existing_indent is not None for p in products)
+    _build_summary(wb, last, has_cmp)
     _build_settings(wb, target_days)
-    _build_dashboard(wb, last)
+    _build_dashboard(wb, last, has_cmp)
     wb.active = 0  # Dashboard ആദ്യം തുറക്കും
     # Excel തുറക്കുമ്പോൾ എല്ലാ formulas-ഉം വീണ്ടും കണക്കാക്കാൻ
     wb.calculation.fullCalcOnLoad = True
@@ -584,13 +711,25 @@ def build_report(products: list[Product], target_days: float = DEFAULT_TARGET_DA
 # ---------------------------------------------------------------------------
 def print_console_report(products: list[Product], target_days: float) -> list[dict]:
     rows = [calculate_row(p, target_days) for p in products]
-    print(f"\n{'Product':<26}{'Avg':>8}{'Stock':>9}{'Days':>6}{'Required':>10}{'Indent':>9}  Status")
-    print("-" * 78)
+    has_cmp = any(r["existing_indent"] is not None for r in rows)
+    width = 104 if has_cmp else 78
+    extra = f"{'Existing':>10}{'Diff':>9}  Remark" if has_cmp else ""
+    print(f"\n{'Product':<26}{'Avg':>8}{'Stock':>9}{'Days':>6}{'Required':>10}{'Indent':>9}  {'Status':<8}{extra}")
+    print("-" * width)
     for r in rows:
-        print(f"{r['name'][:25]:<26}{r['avg_daily_sales']:>8.1f}{r['current_stock']:>9.1f}"
-              f"{r['target_days']:>6.0f}{r['required_stock']:>10.1f}{r['suggested_indent']:>9.1f}  {r['status']}")
-    print("-" * 78)
+        line = (f"{r['name'][:25]:<26}{r['avg_daily_sales']:>8.1f}{r['current_stock']:>9.1f}"
+                f"{r['target_days']:>6.0f}{r['required_stock']:>10.1f}{r['suggested_indent']:>9.1f}  {r['status']:<8}")
+        if has_cmp:
+            ex = "-" if r["existing_indent"] is None else f"{r['existing_indent']:.1f}"
+            df = "-" if r["difference"] is None else f"{r['difference']:+.1f}"
+            line += f"{ex:>10}{df:>9}  {r['remark']}"
+        print(line)
+    print("-" * width)
     print(f"{'TOTAL INDENT':<59}{sum(r['suggested_indent'] for r in rows):>10.1f}")
+    if has_cmp:
+        print(f"{'TOTAL EXISTING INDENT':<59}{sum(r['existing_indent'] or 0 for r in rows):>10.1f}")
+        for remark in ("REDUCE", "INCREASE", "MATCH"):
+            print(f"  {remark:<9}: {sum(1 for r in rows if r['remark'] == remark)} products")
     return rows
 
 

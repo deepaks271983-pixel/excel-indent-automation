@@ -255,6 +255,93 @@ class TestRecalculatedValues(unittest.TestCase):
         self.assertEqual(ws["B15"].value, "Sugar 1kg")
         self.assertEqual(self.wb["Dashboard"]["E5"].value, ws["B9"].value)
 
+    def test_dashboard_top_n_sorted(self):
+        ws = self.wb["Dashboard"]
+        names = [ws[f"S{r}"].value for r in range(5, 15)]
+        indents = [ws[f"V{r}"].value for r in range(5, 15)]
+        self.assertEqual(names[0], "Sugar 1kg")              # 330 — ഏറ്റവും കൂടുതൽ
+        self.assertEqual(indents, sorted(indents, reverse=True))
+        self.assertEqual(len(set(names)), 10)                 # ഒരേ Indent ഉള്ളവ ആവർത്തിക്കുന്നില്ല
+
+
+CMP_PRODUCTS = [  # (name, avg, stock, existing indent) -> calc indent @30 days
+    ("Over", 10, 100, 500),     # calc 200 -> REDUCE  (-300)
+    ("Under", 10, 0, 100),      # calc 300 -> INCREASE (+200)
+    ("Same", 10, 100, 200),     # calc 200 -> MATCH
+    ("NoSale", 0, 0, 50),       # calc 0   -> REDUCE  (-50)
+    ("Blank", 5, 0, None),      # existing ഇല്ല -> "-"
+]
+
+
+class TestComparison(unittest.TestCase):
+    """6. Existing Indent vs Calculated Indent"""
+
+    def test_pure_comparison(self):
+        self.assertEqual(ia.calculate_comparison(200, 500), (-300, "REDUCE"))
+        self.assertEqual(ia.calculate_comparison(300, 100), (200, "INCREASE"))
+        self.assertEqual(ia.calculate_comparison(200, 200), (0, "MATCH"))
+        self.assertEqual(ia.calculate_comparison(200.3, 200)[1], "MATCH")
+        self.assertEqual(ia.calculate_comparison(10, None), (None, "-"))
+
+    def test_reader_picks_indent_column(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            wb = Workbook()
+            ws = wb.active
+            ws.append(["Code", "Product name", "Stock", "Indent", "Total Stock", "Sale Qty"])
+            ws.append(["X", "A", 10, 25, 35, 210])
+            ws.append(["Y", "B", 10, None, 10, 210])
+            wb.save(tmp / "in.xlsx")
+            products = ia.read_products(tmp / "in.xlsx", sales_days=210)
+            self.assertEqual(products[0].existing_indent, 25)
+            self.assertEqual(products[0].current_stock, 10)  # "Total Stock" അല്ല
+            self.assertIsNone(products[1].existing_indent)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_no_compare_columns_without_indent(self):
+        wb = ia.build_report([ia.Product("A", 1, 1)])
+        self.assertIsNone(wb["Indent"]["J4"].value)
+
+    def test_compare_columns_written(self):
+        products = [ia.Product(n, a, s, existing_indent=e) for n, a, s, e in CMP_PRODUCTS]
+        ws = ia.build_report(products, 30)["Indent"]
+        self.assertEqual(ws["J4"].value, "Existing Indent")
+        self.assertEqual(ws["K5"].value, '=IF(J5="","-",G5-J5)')
+
+
+@unittest.skipUnless(shutil.which("soffice") or shutil.which("libreoffice"), "LibreOffice ഇല്ല")
+class TestComparisonRecalculated(unittest.TestCase):
+    """7. Comparison formulas LibreOffice-ൽ കണക്കാക്കി Python-ഉമായി ഒത്തുനോക്കുന്നു"""
+
+    def test_values(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            products = [ia.Product(n, a, s, existing_indent=e) for n, a, s, e in CMP_PRODUCTS]
+            src = ia.save_new_workbook(ia.build_report(products, 30), tmp / "src" / "c.xlsx")
+            exe = shutil.which("soffice") or shutil.which("libreoffice")
+            subprocess.run([exe, "--headless", f"-env:UserInstallation=file://{tmp}/lo",
+                            "--convert-to", "xlsx", "--outdir", str(tmp / "calc"), str(src)],
+                           check=True, capture_output=True, timeout=180)
+            wb = load_workbook(tmp / "calc" / "c.xlsx", data_only=True)
+            ws = wb["Indent"]
+            for i, p in enumerate(products):
+                r = ia.FIRST_DATA_ROW + i
+                exp = ia.calculate_row(p, 30)
+                self.assertEqual(ws[f"L{r}"].value, exp["remark"], p.name)
+                if exp["difference"] is None:
+                    self.assertEqual(ws[f"K{r}"].value, "-")
+                else:
+                    self.assertAlmostEqual(ws[f"K{r}"].value, exp["difference"], msg=p.name)
+            sm = wb["Summary"]
+            self.assertAlmostEqual(sm["B18"].value, 850)    # existing total
+            self.assertAlmostEqual(sm["B19"].value, 850)    # calc total 200+300+200+0+150
+            self.assertAlmostEqual(sm["B21"].value, 350)    # excess
+            self.assertAlmostEqual(sm["B22"].value, 200)    # shortfall
+            self.assertEqual((sm["B23"].value, sm["B24"].value, sm["B25"].value), (2, 1, 1))
+        finally:
+            shutil.rmtree(tmp)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
