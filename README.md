@@ -4,6 +4,8 @@ Python, **openpyxl** എന്നിവ ഉപയോഗിച്ച് കടയ
 **എത്ര സ്റ്റോക്ക് ഓർഡർ (Indent) ചെയ്യണം** എന്ന് സ്വയം കണക്കാക്കി, Excel formulas,
 Dashboard, Summary എന്നിവയോടുകൂടിയ ഒരു പ്രൊഫഷണൽ Excel റിപ്പോർട്ട് ഉണ്ടാക്കുന്ന സംവിധാനം.
 
+> 📊 **പുതിയത്:** D365 F&O Sales & Stock Reporting Automation — വിവരങ്ങൾക്ക് [D365_REPORTING_README.md](D365_REPORTING_README.md) കാണുക.
+
 ---
 
 ## 🧮 കണക്ക് എങ്ങനെ? (Calculation Logic)
