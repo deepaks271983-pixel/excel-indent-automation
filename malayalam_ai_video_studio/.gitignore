@@ -1,0 +1,11 @@
+# Secrets — never commit
+.env
+.streamlit/secrets.toml
+*service-account*.json
+
+# Generated media and projects
+output/
+
+# Fonts are downloaded locally (see assets/fonts/README.md)
+assets/fonts/*.ttf
+assets/fonts/*.otf
