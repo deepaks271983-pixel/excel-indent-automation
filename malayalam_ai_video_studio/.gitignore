@@ -9,3 +9,6 @@ output/
 # Fonts are downloaded locally (see assets/fonts/README.md)
 assets/fonts/*.ttf
 assets/fonts/*.otf
+
+# Piper voice models (python download_voices.py)
+assets/voices/

@@ -4,7 +4,7 @@ A Streamlit app that turns a topic into a finished **Malayalam short video**:
 
 1. **Script:** Claude writes a Malayalam script, split into scenes (narration + English visual prompt). Or **paste your own script**, and Claude only adds the visual prompts.
 2. **Visuals:** Runway generates one AI video clip per scene, or choose free **🎨 Animated text** motion graphics (no Runway needed).
-3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice and **speaking speed**.
+3. **Voice-over:** clear offline **Piper** voices (Meera / Arjun, free), gTTS (free), or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice and **speaking speed**.
 4. **Subtitles:** Malayalam `.srt` + styled `.ass`, timed to the voice-over.
 5. **Edit:** FFmpeg fits each clip to its narration, joins the scenes, mixes in background music (lowered automatically under the voice), adds your **logo watermark**, burns in the subtitles and exports an MP4, plus a **cover image** (thumbnail) with the title.
 
@@ -18,7 +18,8 @@ Default output is **9:16 (1080×1920)** for Reels / Shorts; 16:9 and 1:1 are als
 
 ```
 malayalam_ai_video_studio/
-├── app.py                       # Streamlit UI (5 tabs, one per step)
+├── app.py                       # Streamlit UI (6 tabs)
+├── download_voices.py           # One-time download of the Piper voices
 ├── config.py                    # Settings; secrets only from env / st.secrets
 ├── core/
 │   ├── models.py                # Scene, VideoProject, ScriptRequest, SubtitleCue
@@ -30,7 +31,7 @@ malayalam_ai_video_studio/
 │   ├── script_generator.py      # Claude API, structured JSON output (Pydantic)
 │   ├── runway_client.py         # Runway API: create task → poll → download (+ offline mock)
 │   ├── animated_visuals.py      # Free motion-graphics clips (FFmpeg + libass)
-│   ├── tts_engine.py            # gTTS / Google Cloud / Azure / silent providers
+│   ├── tts_engine.py            # Piper / gTTS / Google Cloud / Azure / silent providers
 │   ├── subtitle_generator.py    # Cue timing, SRT and ASS writers
 │   └── video_editor.py          # FFmpeg: fit, join, mix, burn subtitles, export
 ├── utils/
@@ -68,6 +69,14 @@ pip install -r requirements.txt
 | Windows | `winget install Gyan.FFmpeg`, then install *Noto Sans Malayalam* from Google Fonts |
 
 FFmpeg must include **libass** (the standard builds above do). Without a Malayalam font, the burned-in subtitles show empty boxes. See [assets/fonts/README.md](assets/fonts/README.md).
+
+### 2b. Clear offline Malayalam voices (recommended)
+
+```bash
+python download_voices.py
+```
+
+Downloads the free **Piper** voices **Meera** (female) and **Arjun** (male), about 290 MB once, into `assets/voices/` (git-ignored). After that, voice-over works without internet or keys, and the app picks *Piper* as the default engine.
 
 ### 3. API keys (never commit them)
 
@@ -112,6 +121,7 @@ Click **🩺 Check setup** in the sidebar. It tests everything in a few seconds,
 | Claude | looks up the model with your key (no text generated) |
 | Runway | reads your account's credit balance |
 | gTTS | speaks one Malayalam word |
+| Piper | voices downloaded, and a sherpa-onnx version that can read Malayalam |
 
 Each line shows ✅ / ⚠️ / ❌ / ➖ (not set up) with how to fix it. **Copy results** gives a plain-text report you can paste when asking for help. It never contains your keys.
 
@@ -166,10 +176,12 @@ Pick **👩 Female** or **👨 Male** and a **speaking speed** in the *Voice-ove
 
 | Engine | Female | Male |
 |---|---|---|
+| **Piper** (free, offline, clear) | Meera (`ml_IN-meera-medium`) | Arjun (`ml_IN-arjun-medium`) |
 | Azure Speech | `ml-IN-SobhanaNeural` | `ml-IN-MidhunNeural` |
 | Google Cloud TTS | `ml-IN-Wavenet-A` | `ml-IN-Wavenet-B` |
 | gTTS (free, default) | its only Malayalam voice | the same voice with its pitch lowered by FFmpeg |
 
+- **Piper** runs neural voices on your computer with `sherpa-onnx`. Run `python download_voices.py` once. Speed changes are made by the voice model itself, which sounds natural. Use `sherpa-onnx` 1.x (as in `requirements.txt`): version 2.x can't read Malayalam text. The voices come from the [sherpa-onnx tts-models release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models); override the folder or voice names with `PIPER_MODELS_DIR`, `PIPER_VOICE_FEMALE` and `PIPER_VOICE_MALE`.
 - gTTS has just one Malayalam voice, which is female. Its "male" option keeps the speed but sounds less natural than a real male voice, so use Azure or Google Cloud when the voice matters. Set `GTTS_MALE_PITCH` (default `0.80`; lower means deeper) to adjust it.
 - Google Cloud and Azure are ready to use: install their package from `requirements.txt` and set the key. Voice names can be overridden with `GOOGLE_TTS_VOICE_FEMALE`/`_MALE` and `AZURE_TTS_VOICE_FEMALE`/`_MALE`.
 - **Speaking speed:** 0.75× to 1.5× (1.0× is normal). Azure uses SSML `prosody rate`, Google Cloud uses `speaking_rate`, and gTTS is sped up or slowed down with FFmpeg `atempo`, which keeps the pitch. Scene lengths and subtitle timings follow the new audio length automatically.

@@ -2,12 +2,14 @@
 
 * ``gtts``          – Google Translate TTS via gTTS (free, no key, needs internet).
                       Has ONE Malayalam voice (female); "male" lowers its pitch with FFmpeg.
+* ``piper``         – Piper neural voices, offline and free: female "Meera", male "Arjun"
+                      (run ``python download_voices.py`` once; needs ``sherpa-onnx<2``)
 * ``google_cloud``  – Google Cloud Text-to-Speech: female ``ml-IN-Wavenet-A``, male ``ml-IN-Wavenet-B``
 * ``azure``         – Azure Speech: female ``ml-IN-SobhanaNeural``, male ``ml-IN-MidhunNeural``
 * ``silent``        – offline placeholder: silence of the estimated speech length
 
 Every provider takes a voice gender (``"female"`` / ``"male"``) and a speaking
-speed (1.0 = normal; MIN_SPEED-MAX_SPEED). Azure and Google change speed natively;
+speed (1.0 = normal; MIN_SPEED-MAX_SPEED). Azure, Google and Piper change speed natively;
 gTTS speed is changed afterwards with FFmpeg ``atempo``, which keeps the pitch.
 """
 
@@ -165,6 +167,64 @@ class AzureTTSProvider(TTSProvider):
         return out_path
 
 
+class PiperTTSProvider(TTSProvider):
+    """Offline neural Malayalam voices (Piper "Meera" / "Arjun") run with sherpa-onnx."""
+
+    name = "piper"
+    extension = ".wav"
+    _engines: dict = {}   # model folder -> loaded engine (loading takes ~1 s)
+
+    def __init__(self, models_dir: Path, voice: str, speed: float = 1.0):
+        self.models_dir, self.voice, self.speed = Path(models_dir), voice, check_speed(speed)
+
+    @staticmethod
+    def find_voice(models_dir: Path, voice: str) -> Path | None:
+        if not Path(models_dir).is_dir():
+            return None
+        return next((p for p in Path(models_dir).rglob(voice)
+                     if p.is_dir() and (p / "tokens.txt").exists() and any(p.glob("*.onnx"))), None)
+
+    def _engine(self):
+        folder = self.find_voice(self.models_dir, self.voice)
+        if folder is None:
+            raise TTSError(f"Piper voice '{self.voice}' not found in {self.models_dir}. "
+                           "Run once: python download_voices.py")
+        key = str(folder)
+        if key not in self._engines:
+            try:
+                import sherpa_onnx
+            except ImportError as exc:
+                raise TTSError("Piper needs sherpa-onnx: pip install \"sherpa-onnx>=1.12,<2\"") from exc
+            config = sherpa_onnx.OfflineTtsConfig(
+                model=sherpa_onnx.OfflineTtsModelConfig(
+                    vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+                        model=str(next(folder.glob("*.onnx"))), tokens=str(folder / "tokens.txt"),
+                        data_dir=str(folder / "espeak-ng-data")),
+                    num_threads=4),
+                max_num_sentences=1)
+            self._engines[key] = sherpa_onnx.OfflineTts(config)
+        return self._engines[key]
+
+    def synthesize(self, text: str, out_path: Path) -> Path:
+        import wave
+
+        audio = self._engine().generate(normalize(text), sid=0, speed=self.speed)
+        if not audio.sample_rate or not len(audio.samples):
+            raise TTSError("Piper produced no audio. sherpa-onnx 2.x can't read Malayalam text: "
+                           "pip install \"sherpa-onnx>=1.12,<2\"")
+        pcm = bytearray()
+        for x in audio.samples:
+            v = int(max(-1.0, min(1.0, x)) * 32767)
+            pcm += v.to_bytes(2, "little", signed=True)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(out_path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(audio.sample_rate)
+            w.writeframes(bytes(pcm))
+        return out_path
+
+
 class SilentTTSProvider(TTSProvider):
     """Offline placeholder so subtitles/editing can be tested without TTS."""
 
@@ -189,6 +249,8 @@ def get_tts_provider(name: str, settings: Settings, gender: str | None = None,
     if name == "gtts":
         return GTTSProvider(tld=settings.gtts_tld, gender=gender, male_pitch=settings.gtts_male_pitch,
                             speed=speed)
+    if name == "piper":
+        return PiperTTSProvider(settings.piper_models_dir, settings.piper_voice(gender), speed=speed)
     if name == "google_cloud":
         return GoogleCloudTTSProvider(voice=settings.google_voice(gender), speaking_rate=speed)
     if name == "azure":

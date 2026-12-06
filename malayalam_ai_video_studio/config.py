@@ -24,7 +24,7 @@ ASPECT_PRESETS: dict[str, dict] = {
 }
 DEFAULT_ASPECT = "9:16"
 
-TTS_PROVIDERS = ("gtts", "google_cloud", "azure", "silent")
+TTS_PROVIDERS = ("gtts", "piper", "google_cloud", "azure", "silent")
 DEFAULT_TTS_PROVIDER = "gtts"
 
 VOICE_GENDERS = ("female", "male")
@@ -81,6 +81,10 @@ class Settings:
     azure_voice_female: str = field(default_factory=lambda: _env("AZURE_TTS_VOICE_FEMALE", "ml-IN-SobhanaNeural"))
     azure_voice_male: str = field(default_factory=lambda: _env("AZURE_TTS_VOICE_MALE", "ml-IN-MidhunNeural"))
     # gTTS has one (female) Malayalam voice; "male" lowers its pitch by this factor.
+    piper_models_dir: Path = field(default_factory=lambda: Path(_env("PIPER_MODELS_DIR",
+                                                                     str(APP_DIR / "assets" / "voices"))))
+    piper_voice_female: str = field(default_factory=lambda: _env("PIPER_VOICE_FEMALE", "vits-piper-ml_IN-meera-medium"))
+    piper_voice_male: str = field(default_factory=lambda: _env("PIPER_VOICE_MALE", "vits-piper-ml_IN-arjun-medium"))
     gtts_male_pitch: float = field(default_factory=lambda: float(_env("GTTS_MALE_PITCH", "0.80")))
     azure_speech_region: str = field(default_factory=lambda: _env("AZURE_SPEECH_REGION", "centralindia"))
 
@@ -97,6 +101,9 @@ class Settings:
     @property
     def aspect_preset(self) -> dict:
         return ASPECT_PRESETS.get(self.aspect, ASPECT_PRESETS[DEFAULT_ASPECT])
+
+    def piper_voice(self, gender: str) -> str:
+        return self.piper_voice_male if gender == "male" else self.piper_voice_female
 
     def google_voice(self, gender: str) -> str:
         return self.google_voice_male if gender == "male" else self.google_voice_female

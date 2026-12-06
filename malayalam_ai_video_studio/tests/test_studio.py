@@ -721,6 +721,69 @@ class AnimatedRenderTests(unittest.TestCase):
             self.assertAlmostEqual(probe_duration(out), 2 * (7.0 + settings.scene_padding), delta=0.3)
 
 
+def _piper_ready() -> bool:
+    from services.tts_engine import PiperTTSProvider
+
+    try:
+        import sherpa_onnx
+    except ImportError:
+        return False
+    st = Settings()
+    return (int(sherpa_onnx.__version__.split(".")[0]) < 2 and ffmpeg_available()
+            and all(PiperTTSProvider.find_voice(st.piper_models_dir, v)
+                    for v in (st.piper_voice_female, st.piper_voice_male)))
+
+
+class PiperProviderTests(unittest.TestCase):
+    def test_gender_picks_meera_or_arjun(self):
+        from services.tts_engine import PiperTTSProvider, get_tts_provider
+
+        st = Settings()
+        female = get_tts_provider("piper", st, "female", 1.2)
+        male = get_tts_provider("piper", st, "male")
+        self.assertIsInstance(female, PiperTTSProvider)
+        self.assertIn("meera", female.voice)
+        self.assertIn("arjun", male.voice)
+        self.assertEqual(female.speed, 1.2)
+
+    def test_missing_voices_explain_how_to_download(self):
+        from services.setup_check import SKIP, check_piper
+        from services.tts_engine import PiperTTSProvider, TTSError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TTSError) as ctx:
+                PiperTTSProvider(Path(tmp), "vits-piper-ml_IN-meera-medium").synthesize("നമസ്കാരം", Path(tmp) / "a.wav")
+            self.assertIn("download_voices.py", str(ctx.exception))
+            with mock.patch.dict("os.environ", {"PIPER_MODELS_DIR": tmp}):
+                self.assertEqual(check_piper(Settings()).status, SKIP)
+
+
+@unittest.skipUnless(_piper_ready(), "Piper voices not downloaded (python download_voices.py)")
+class PiperSpeechTests(unittest.TestCase):
+    def test_meera_and_arjun_speak_and_speed_shortens(self):
+        from services.tts_engine import get_tts_provider
+
+        st = Settings()
+        text = "നമസ്കാരം, ഇത് ഒരു പരീക്ഷണമാണ്."
+        with tempfile.TemporaryDirectory() as tmp:
+            lengths = {}
+            for gender, speed in (("female", 1.0), ("male", 1.0), ("male", 1.4)):
+                out = get_tts_provider("piper", st, gender, speed).synthesize(text, Path(tmp) / f"{gender}{speed}.wav")
+                lengths[(gender, speed)] = probe_duration(out)
+            self.assertTrue(all(1.0 < d < 6.0 for d in lengths.values()), lengths)
+            self.assertLess(lengths[("male", 1.4)], lengths[("male", 1.0)] * 0.9)
+
+    def test_pipeline_voice_over_with_piper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ProjectStore(Path(tmp))
+            project = demo_project("x", "9:16")
+            project.scenes = project.scenes[:2]
+            store.save(project)
+            Pipeline(project, Settings(), store).generate_voice("piper", gender="male")
+            self.assertTrue(all(s.audio_duration and s.audio_duration > 1 for s in project.scenes))
+            self.assertEqual(project.voice_used, "piper:male:1.00")
+
+
 class SetupCheckTests(unittest.TestCase):
     KEY = "test-secret-value-123"
 

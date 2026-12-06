@@ -130,6 +130,28 @@ def check_gtts(settings: Settings) -> CheckResult:
     return CheckResult("gTTS (free voice)", OK, "Malayalam speech works.")
 
 
+def check_piper(settings: Settings) -> CheckResult:
+    from services.tts_engine import PiperTTSProvider
+
+    missing = [v for v in (settings.piper_voice_female, settings.piper_voice_male)
+               if not PiperTTSProvider.find_voice(settings.piper_models_dir, v)]
+    if len(missing) == 2:
+        return CheckResult("Piper (clear offline voice)", SKIP, "Voices not downloaded.",
+                           "Run once: python download_voices.py (Meera + Arjun, ~290 MB).")
+    try:
+        import sherpa_onnx
+    except ImportError:
+        return CheckResult("Piper (clear offline voice)", FAIL, "sherpa-onnx is not installed.",
+                           'pip install "sherpa-onnx>=1.12,<2"')
+    if int(sherpa_onnx.__version__.split(".")[0]) >= 2:
+        return CheckResult("Piper (clear offline voice)", FAIL,
+                           f"sherpa-onnx {sherpa_onnx.__version__} can't read Malayalam text.",
+                           'pip install "sherpa-onnx>=1.12,<2"')
+    detail = "Meera (female) and Arjun (male) ready." if not missing else f"Missing: {', '.join(missing)}"
+    return CheckResult("Piper (clear offline voice)", WARN if missing else OK, detail,
+                       "Run: python download_voices.py" if missing else "")
+
+
 def check_optional_voices(settings: Settings) -> list[CheckResult]:
     results = []
     if settings.azure_speech_key:
@@ -154,4 +176,4 @@ def as_text(results: list[CheckResult]) -> str:
 
 def run_all(settings: Settings) -> list[CheckResult]:
     return [check_ffmpeg(), check_font(settings), check_claude(settings), check_runway(settings),
-            check_gtts(settings), *check_optional_voices(settings)]
+            check_gtts(settings), check_piper(settings), *check_optional_voices(settings)]

@@ -8,6 +8,7 @@ Run from this folder (so Streamlit finds .streamlit/secrets.toml here):
 from __future__ import annotations
 
 import dataclasses
+import os
 import sys
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from services.batch import (  # noqa: E402
 )
 from services import setup_check  # noqa: E402
 from services.animated_visuals import ANIMATED_MODE, headline_for  # noqa: E402
+from services.tts_engine import PiperTTSProvider  # noqa: E402
 from services.subtitle_generator import COVER_COLOURS, COVER_POSITIONS  # noqa: E402
 from services.video_editor import LOGO_EXTENSIONS, LOGO_POSITIONS  # noqa: E402
 from services.script_generator import (  # noqa: E402
@@ -42,7 +44,8 @@ st.set_page_config(page_title="Malayalam AI Video Studio", page_icon="🎬", lay
 settings = Settings()
 store = ProjectStore(settings.output_dir)
 
-TTS_LABELS = {"gtts": "gTTS (free)", "google_cloud": "Google Cloud TTS",
+TTS_LABELS = {"gtts": "gTTS (free, needs internet)", "piper": "Piper — Meera / Arjun (free, offline, clear)",
+              "google_cloud": "Google Cloud TTS",
               "azure": "Azure Speech", "silent": "Silent placeholder (offline test)"}
 GENDER_LABELS = {"female": "👩 Female (സ്ത്രീ)", "male": "👨 Male (പുരുഷൻ)"}
 SPEED_STEPS = [0.75, 0.85, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5]
@@ -131,10 +134,14 @@ with st.sidebar:
     aspect = st.selectbox("Video format", aspect_keys, index=aspect_keys.index(DEFAULT_ASPECT),
                           format_func=lambda a: ASPECT_PRESETS[a]["label"])
     settings.aspect = aspect
+    default_tts = settings.tts_provider
+    if "TTS_PROVIDER" not in os.environ and PiperTTSProvider.find_voice(settings.piper_models_dir,
+                                                                        settings.piper_voice_female):
+        default_tts = "piper"   # clearer than gTTS and works offline, once downloaded
     tts_name = st.selectbox("Voice-over engine", TTS_PROVIDERS,
-                            index=TTS_PROVIDERS.index(settings.tts_provider)
-                            if settings.tts_provider in TTS_PROVIDERS else 0,
-                            format_func=TTS_LABELS.get)
+                            index=TTS_PROVIDERS.index(default_tts) if default_tts in TTS_PROVIDERS else 0,
+                            format_func=TTS_LABELS.get,
+                            help="Piper needs a one-time download: python download_voices.py")
     visual_modes = [ANIMATED_MODE, "image_to_video", "text_to_video"]
     runway_mode = st.radio("Visuals", visual_modes, index=1 if settings.runway_api_key else 0,
                            format_func={ANIMATED_MODE: "🎨 Animated text (free, no Runway)",

@@ -5,6 +5,7 @@ anthropic>=2.0          # Claude API (script generation)
 pydantic>=2.6           # structured script schema
 requests>=2.31          # Runway API
 gTTS>=2.5               # default Malayalam voice-over (free)
+sherpa-onnx>=1.12,<2    # Piper voices Meera/Arjun (offline; 2.x can't read Malayalam text)
 
 # Optional voice-over engines — uncomment the one you use:
 # google-cloud-texttospeech>=2.16
