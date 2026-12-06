@@ -16,7 +16,7 @@ if str(APP_DIR) not in sys.path:
 
 import streamlit as st  # noqa: E402
 
-from config import ASPECT_PRESETS, DEFAULT_ASPECT, TTS_PROVIDERS, Settings  # noqa: E402
+from config import ASPECT_PRESETS, DEFAULT_ASPECT, TTS_PROVIDERS, VOICE_GENDERS, Settings  # noqa: E402
 from core.models import Scene, ScriptRequest, VideoProject  # noqa: E402
 from core.pipeline import Pipeline  # noqa: E402
 from core.project_store import ProjectStore  # noqa: E402
@@ -32,6 +32,18 @@ store = ProjectStore(settings.output_dir)
 
 TTS_LABELS = {"gtts": "gTTS (free)", "google_cloud": "Google Cloud TTS",
               "azure": "Azure Speech", "silent": "Silent placeholder (offline test)"}
+GENDER_LABELS = {"female": "👩 Female (സ്ത്രീ)", "male": "👨 Male (പുരുഷൻ)"}
+
+
+def voice_name(engine: str, gender: str) -> str:
+    """Human-readable voice used for an engine + gender."""
+    if engine == "google_cloud":
+        return settings.google_voice(gender)
+    if engine == "azure":
+        return settings.azure_voice(gender)
+    if engine == "gtts":
+        return "gTTS Malayalam" + (" (pitch lowered)" if gender == "male" else "")
+    return "silence"
 
 
 # ---------------------------------------------------------------- helpers
@@ -220,10 +232,36 @@ with tab_voice:
     if not project:
         st.info("Create or open a project first.")
     else:
-        st.caption(f"Engine: **{TTS_LABELS[tts_name]}**. Scene length follows the narration length.")
+        gender = st.radio("Voice", VOICE_GENDERS, horizontal=True, format_func=GENDER_LABELS.get,
+                          index=VOICE_GENDERS.index(project.voice_gender)
+                          if project.voice_gender in VOICE_GENDERS else 0,
+                          key=f"gender_{project.project_id}")
+        if gender != project.voice_gender:
+            project.voice_gender = gender
+            store.save(project)
+        st.caption(f"Engine: **{TTS_LABELS[tts_name]}** · voice: `{voice_name(tts_name, gender)}`. "
+                   "Scene length follows the narration length.")
+        if tts_name == "gtts" and gender == "male":
+            st.info("gTTS has only one Malayalam voice (female). **Male** lowers its pitch, which "
+                    "sounds less natural. For a real male voice, choose **Azure Speech** "
+                    "(ml-IN-MidhunNeural) or **Google Cloud TTS** (ml-IN-Wavenet-B) in the sidebar.")
+        if project.voice_used and project.voice_used != f"{tts_name}:{gender}":
+            used_engine, _, used_gender = project.voice_used.partition(":")
+            st.warning(f"The current voice-over was made with {TTS_LABELS.get(used_engine, used_engine)} · "
+                       f"{GENDER_LABELS.get(used_gender, used_gender)}. Generate again to use the new voice.")
+        c1, c2 = st.columns([1, 2])
+        if c1.button("▶ Preview voice"):
+            try:
+                with st.spinner("Making a short sample…"):
+                    st.session_state["preview_audio"] = str(pipeline().preview_voice(tts_name, gender))
+            except Exception as exc:  # noqa: BLE001
+                st.error(str(exc))
+        preview = st.session_state.get("preview_audio")
+        if preview and Path(preview).exists():
+            c2.audio(preview)
         if st.button("🎙 Generate voice-over for all scenes", type="primary"):
             try:
-                pipeline().generate_voice(tts_name, progress_ui())
+                pipeline().generate_voice(tts_name, progress_ui(), gender=gender)
                 st.rerun()
             except Exception as exc:  # noqa: BLE001
                 st.error(str(exc))

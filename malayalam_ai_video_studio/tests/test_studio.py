@@ -166,6 +166,87 @@ class FinalCommandTests(unittest.TestCase):
         self.assertIn("volume=0.20", graph)
 
 
+class VoiceGenderTests(unittest.TestCase):
+    def test_voice_names_per_gender(self):
+        from services.tts_engine import GoogleCloudTTSProvider, GTTSProvider, get_tts_provider
+
+        settings = Settings()
+        google_f = get_tts_provider("google_cloud", settings, "female")
+        google_m = get_tts_provider("google_cloud", settings, "male")
+        self.assertIsInstance(google_f, GoogleCloudTTSProvider)
+        self.assertEqual(google_f.voice, "ml-IN-Wavenet-A")
+        self.assertEqual(google_m.voice, "ml-IN-Wavenet-B")
+        with mock.patch.dict("os.environ", {"AZURE_SPEECH_KEY": "test-key"}):
+            self.assertEqual(get_tts_provider("azure", settings, "female").voice, "ml-IN-SobhanaNeural")
+            self.assertEqual(get_tts_provider("azure", settings, "male").voice, "ml-IN-MidhunNeural")
+        gtts_m = get_tts_provider("gtts", settings, "male")
+        self.assertIsInstance(gtts_m, GTTSProvider)
+        self.assertEqual(gtts_m.gender, "male")
+
+    def test_unknown_gender_rejected(self):
+        from services.tts_engine import TTSError, get_tts_provider
+
+        with self.assertRaises(TTSError):
+            get_tts_provider("gtts", Settings(), "robot")
+
+    def test_old_project_json_defaults_to_female(self):
+        data = demo_project("", "9:16").to_dict()
+        data.pop("voice_gender")
+        data.pop("voice_used")
+        self.assertEqual(VideoProject.from_dict(data).voice_gender, "female")
+
+
+def _sine_mp3(path: Path, freq: int, seconds: float = 2.0) -> Path:
+    from utils.ffmpeg_utils import run_ffmpeg
+
+    run_ffmpeg(["-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=24000:duration={seconds}",
+                "-ac", "1", str(path)])
+    return path
+
+
+def _dominant_frequency(path: Path) -> float:
+    """Frequency of a pure tone, from its zero crossings (no numpy needed)."""
+    import array
+    import subprocess
+
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "s16le", "-ac", "1",
+                          "-ar", "44100", "-"], capture_output=True, check=True).stdout
+    samples = array.array("h", raw)
+    crossings = sum(1 for a, b in zip(samples, samples[1:]) if a < 0 <= b)
+    return crossings / (len(samples) / 44100)
+
+
+@unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
+class MaleGTTSVoiceTests(unittest.TestCase):
+    def test_lower_pitch_keeps_speed(self):
+        from services.tts_engine import lower_pitch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _sine_mp3(Path(tmp) / "in.mp3", 400)
+            out = lower_pitch(src, Path(tmp) / "out.mp3", 0.8)
+            self.assertAlmostEqual(probe_duration(out), probe_duration(src), delta=0.1)
+            self.assertAlmostEqual(_dominant_frequency(out), 320, delta=10)
+
+    def test_male_gtts_uses_pitch_shift_and_cleans_up(self):
+        from services.tts_engine import GTTSProvider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = GTTSProvider(gender="male")
+            with mock.patch.object(GTTSProvider, "_save", side_effect=lambda text, p: _sine_mp3(p, 300)):
+                out = provider.synthesize("നമസ്കാരം", Path(tmp) / "scene.mp3")
+            self.assertTrue(out.exists())
+            self.assertLess(_dominant_frequency(out), 260)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["scene.mp3"])
+
+    def test_female_gtts_is_unchanged(self):
+        from services.tts_engine import GTTSProvider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(GTTSProvider, "_save", side_effect=lambda text, p: _sine_mp3(p, 300)):
+                out = GTTSProvider(gender="female").synthesize("x", Path(tmp) / "scene.mp3")
+            self.assertAlmostEqual(_dominant_frequency(out), 300, delta=5)
+
+
 @unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
 class EndToEndMockTests(unittest.TestCase):
     def test_full_pipeline_offline(self):
@@ -178,7 +259,9 @@ class EndToEndMockTests(unittest.TestCase):
             project.scenes = project.scenes[:2]
             pipe = Pipeline(project, settings, store)
             self.assertEqual(pipe.generate_all_clips(use_mock=True), [])
-            pipe.generate_voice(provider=SilentTTSProvider())
+            pipe.generate_voice(provider=SilentTTSProvider(), gender="male")
+            self.assertEqual(store.load(project.project_id).voice_gender, "male")
+            self.assertEqual(project.voice_used, "silent:male")
             pipe.generate_subtitles()
             out = pipe.render(burn_subtitles=True)
             self.assertTrue(out.exists())

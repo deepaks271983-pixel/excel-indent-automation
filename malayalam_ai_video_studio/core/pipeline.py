@@ -81,8 +81,11 @@ class Pipeline:
 
     # ---------- voice ----------
     def generate_voice(self, provider_name: str | None = None, progress: Progress = _noop,
-                       provider: TTSProvider | None = None) -> None:
-        tts = provider or get_tts_provider(provider_name or self.settings.tts_provider, self.settings)
+                       provider: TTSProvider | None = None, gender: str | None = None) -> None:
+        if gender:
+            self.project.voice_gender = gender
+        tts = provider or get_tts_provider(provider_name or self.settings.tts_provider, self.settings,
+                                           self.project.voice_gender)
         n = len(self.project.scenes)
         for i, scene in enumerate(self.project.scenes):
             progress(f"Voice-over {i + 1}/{n}", i / n)
@@ -90,8 +93,16 @@ class Pipeline:
             tts.synthesize(scene.narration, out)
             scene.audio_path = str(out)
             scene.audio_duration = round(probe_duration(out), 3)
+        self.project.voice_used = f"{tts.name}:{self.project.voice_gender}"
         self.save()
         progress("Voice-over done", 1.0)
+
+    def preview_voice(self, provider_name: str, gender: str, text: str | None = None) -> Path:
+        """Short sample of the chosen voice (not used in the video)."""
+        tts = get_tts_provider(provider_name, self.settings, gender)
+        out = self.store.path(self.project, "audio", f"preview_{provider_name}_{gender}{tts.extension}")
+        sample = text or (self.project.scenes[0].narration if self.project.scenes else "നമസ്കാരം, കേരളം.")
+        return tts.synthesize(sample, out)
 
     # ---------- subtitles ----------
     def generate_subtitles(self, max_chars: int = 28, max_lines: int = 2) -> tuple[Path, Path]:

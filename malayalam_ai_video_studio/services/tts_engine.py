@@ -1,9 +1,12 @@
 """Malayalam voice-over providers behind one small interface.
 
-* ``gtts``          – Google Translate TTS via gTTS (free, no key, needs internet)
-* ``google_cloud``  – Google Cloud Text-to-Speech (``ml-IN`` voices, optional dependency)
-* ``azure``         – Azure Speech (``ml-IN-SobhanaNeural`` / ``ml-IN-MidhunNeural``, optional dependency)
+* ``gtts``          – Google Translate TTS via gTTS (free, no key, needs internet).
+                      Has ONE Malayalam voice (female); "male" lowers its pitch with FFmpeg.
+* ``google_cloud``  – Google Cloud Text-to-Speech: female ``ml-IN-Wavenet-A``, male ``ml-IN-Wavenet-B``
+* ``azure``         – Azure Speech: female ``ml-IN-SobhanaNeural``, male ``ml-IN-MidhunNeural``
 * ``silent``        – offline placeholder: silence of the estimated speech length
+
+Every provider takes a voice gender: ``"female"`` or ``"male"``.
 """
 
 from __future__ import annotations
@@ -32,13 +35,27 @@ class TTSProvider(ABC):
         """Write speech for ``text`` to ``out_path`` and return the path."""
 
 
+def lower_pitch(src: Path, dst: Path, factor: float = 0.80) -> Path:
+    """Lower the pitch by ``factor`` (<1) while keeping the original speed.
+
+    Resampling slows and deepens the audio; ``atempo`` then restores the speed.
+    """
+    if not 0.5 <= factor < 1.0:
+        raise TTSError("Pitch factor must be between 0.5 and 1.0.")
+    rate = 24000  # gTTS output sample rate
+    af = f"aresample={rate},asetrate={rate * factor:.0f},aresample=44100,atempo={1 / factor:.4f}"
+    run_ffmpeg(["-i", str(src), "-af", af, "-ac", "1", "-b:a", "128k", str(dst)])
+    return dst
+
+
 class GTTSProvider(TTSProvider):
     name = "gtts"
 
-    def __init__(self, tld: str = "co.in", slow: bool = False):
-        self.tld, self.slow = tld, slow
+    def __init__(self, tld: str = "co.in", slow: bool = False, gender: str = "female",
+                 male_pitch: float = 0.80):
+        self.tld, self.slow, self.gender, self.male_pitch = tld, slow, gender, male_pitch
 
-    def synthesize(self, text: str, out_path: Path) -> Path:
+    def _save(self, text: str, out_path: Path) -> Path:
         try:
             from gtts import gTTS
             from gtts.tts import gTTSError
@@ -49,6 +66,16 @@ class GTTSProvider(TTSProvider):
         except gTTSError as exc:
             raise TTSError(f"gTTS failed (internet access to Google is required): {exc}") from exc
         return out_path
+
+    def synthesize(self, text: str, out_path: Path) -> Path:
+        if self.gender != "male":
+            return self._save(text, out_path)
+        raw = out_path.with_name(out_path.stem + "_raw.mp3")
+        try:
+            self._save(text, raw)
+            return lower_pitch(raw, out_path, self.male_pitch)
+        finally:
+            raw.unlink(missing_ok=True)
 
 
 class GoogleCloudTTSProvider(TTSProvider):
@@ -109,13 +136,17 @@ class SilentTTSProvider(TTSProvider):
         return out_path
 
 
-def get_tts_provider(name: str, settings: Settings) -> TTSProvider:
+def get_tts_provider(name: str, settings: Settings, gender: str | None = None) -> TTSProvider:
+    gender = gender or settings.voice_gender
+    if gender not in ("female", "male"):
+        raise TTSError(f"Unknown voice gender: {gender}")
     if name == "gtts":
-        return GTTSProvider(tld=settings.gtts_tld)
+        return GTTSProvider(tld=settings.gtts_tld, gender=gender, male_pitch=settings.gtts_male_pitch)
     if name == "google_cloud":
-        return GoogleCloudTTSProvider(voice=settings.google_tts_voice)
+        return GoogleCloudTTSProvider(voice=settings.google_voice(gender))
     if name == "azure":
-        return AzureTTSProvider(settings.azure_speech_key, settings.azure_speech_region, settings.azure_tts_voice)
+        return AzureTTSProvider(settings.azure_speech_key, settings.azure_speech_region,
+                                settings.azure_voice(gender))
     if name == "silent":
         return SilentTTSProvider()
     raise TTSError(f"Unknown TTS provider: {name}")

@@ -4,7 +4,7 @@ A Streamlit app that turns a topic into a finished **Malayalam short video**:
 
 1. **Script:** Claude writes a Malayalam script, split into scenes (narration + English visual prompt).
 2. **Visuals:** Runway generates one AI video clip per scene.
-3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices.
+3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice.
 4. **Subtitles:** Malayalam `.srt` + styled `.ass`, timed to the voice-over.
 5. **Edit:** FFmpeg fits each clip to its narration, joins the scenes, mixes in background music (lowered automatically under the voice), burns in the subtitles and exports an MP4.
 
@@ -128,8 +128,17 @@ gTTS is free and needs no key, but it does need internet access to Google.
 - **Mock mode** makes placeholder clips with FFmpeg, or a slow zoom over your uploaded image. It costs no credits.
 
 ### Voice-over
-- Default: **gTTS** with `lang="ml"`.
-- Google Cloud (`ml-IN-Wavenet-A`) and Azure (`ml-IN-SobhanaNeural` / `ml-IN-MidhunNeural`) are ready to use. Install their package from `requirements.txt` and set the key.
+Pick **👩 Female** or **👨 Male** in the *Voice-over* tab. The choice is saved with the project, and **▶ Preview voice** plays a short sample before you generate every scene.
+
+| Engine | Female | Male |
+|---|---|---|
+| Azure Speech | `ml-IN-SobhanaNeural` | `ml-IN-MidhunNeural` |
+| Google Cloud TTS | `ml-IN-Wavenet-A` | `ml-IN-Wavenet-B` |
+| gTTS (free, default) | its only Malayalam voice | the same voice with its pitch lowered by FFmpeg |
+
+- gTTS has just one Malayalam voice, which is female. Its "male" option keeps the speed but sounds less natural than a real male voice, so use Azure or Google Cloud when the voice matters. Set `GTTS_MALE_PITCH` (default `0.80`; lower means deeper) to adjust it.
+- Google Cloud and Azure are ready to use: install their package from `requirements.txt` and set the key. Voice names can be overridden with `GOOGLE_TTS_VOICE_FEMALE`/`_MALE` and `AZURE_TTS_VOICE_FEMALE`/`_MALE`.
+- If you change the voice after generating, the tab warns you that the existing voice-over used the old voice.
 - Each scene lasts as long as its narration plus a short pause, so the visuals always match the voice.
 
 ### Subtitles
