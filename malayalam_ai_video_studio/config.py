@@ -27,6 +27,9 @@ DEFAULT_ASPECT = "9:16"
 TTS_PROVIDERS = ("gtts", "google_cloud", "azure", "silent")
 DEFAULT_TTS_PROVIDER = "gtts"
 
+VOICE_GENDERS = ("female", "male")
+DEFAULT_VOICE_GENDER = "female"
+
 
 def get_secret(name: str, default: str | None = None) -> str | None:
     """Return a secret from the environment, then ``st.secrets``.
@@ -70,8 +73,14 @@ class Settings:
     # --- Voice-over ---
     tts_provider: str = field(default_factory=lambda: _env("TTS_PROVIDER", DEFAULT_TTS_PROVIDER))
     gtts_tld: str = field(default_factory=lambda: _env("GTTS_TLD", "co.in"))
-    google_tts_voice: str = field(default_factory=lambda: _env("GOOGLE_TTS_VOICE", "ml-IN-Wavenet-A"))
-    azure_tts_voice: str = field(default_factory=lambda: _env("AZURE_TTS_VOICE", "ml-IN-SobhanaNeural"))
+    voice_gender: str = field(default_factory=lambda: _env("VOICE_GENDER", DEFAULT_VOICE_GENDER))
+    # Voice names per gender; override if your account offers others.
+    google_voice_female: str = field(default_factory=lambda: _env("GOOGLE_TTS_VOICE_FEMALE", "ml-IN-Wavenet-A"))
+    google_voice_male: str = field(default_factory=lambda: _env("GOOGLE_TTS_VOICE_MALE", "ml-IN-Wavenet-B"))
+    azure_voice_female: str = field(default_factory=lambda: _env("AZURE_TTS_VOICE_FEMALE", "ml-IN-SobhanaNeural"))
+    azure_voice_male: str = field(default_factory=lambda: _env("AZURE_TTS_VOICE_MALE", "ml-IN-MidhunNeural"))
+    # gTTS has one (female) Malayalam voice; "male" lowers its pitch by this factor.
+    gtts_male_pitch: float = field(default_factory=lambda: float(_env("GTTS_MALE_PITCH", "0.80")))
     azure_speech_region: str = field(default_factory=lambda: _env("AZURE_SPEECH_REGION", "centralindia"))
 
     # --- Video ---
@@ -87,6 +96,12 @@ class Settings:
     @property
     def aspect_preset(self) -> dict:
         return ASPECT_PRESETS.get(self.aspect, ASPECT_PRESETS[DEFAULT_ASPECT])
+
+    def google_voice(self, gender: str) -> str:
+        return self.google_voice_male if gender == "male" else self.google_voice_female
+
+    def azure_voice(self, gender: str) -> str:
+        return self.azure_voice_male if gender == "male" else self.azure_voice_female
 
     @property
     def width(self) -> int:

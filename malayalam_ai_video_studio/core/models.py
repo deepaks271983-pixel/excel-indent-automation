@@ -69,6 +69,8 @@ class VideoProject:
     final_video_path: str | None = None
     background_music_path: str | None = None
     music_volume: float = 0.15
+    voice_gender: str = "female"
+    voice_used: str | None = None  # "<engine>:<gender>" of the current voice-over
 
     @property
     def total_duration(self) -> float:
