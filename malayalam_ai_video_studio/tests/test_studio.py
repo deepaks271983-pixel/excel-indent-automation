@@ -546,6 +546,87 @@ class BatchRunTests(unittest.TestCase):
                                  ["01_വീഡിയോ_one.mp4", "03_വീഡിയോ_two.mp4", "summary.csv"])
 
 
+class SetupCheckTests(unittest.TestCase):
+    KEY = "test-secret-value-123"
+
+    def _settings(self, **env):
+        return mock.patch.dict("os.environ", env, clear=False)
+
+    @staticmethod
+    def _resp(status, body=None, text=""):
+        return SimpleNamespace(status_code=status, json=lambda: body or {}, text=text)
+
+    def test_claude_ok_and_rejected(self):
+        import anthropic
+        import httpx2
+
+        from services import setup_check
+
+        fake = mock.MagicMock()
+        fake.models.retrieve.return_value = SimpleNamespace(id="claude-opus-5-5")
+        with self._settings(ANTHROPIC_API_KEY=self.KEY):
+            self.assertEqual(setup_check.check_claude(Settings(), client=fake).status, setup_check.OK)
+            request = httpx2.Request("GET", "https://api.anthropic.com/v1/models/x")
+            fake.models.retrieve.side_effect = anthropic.AuthenticationError(
+                "bad key", response=httpx2.Response(401, request=request), body=None)
+            result = setup_check.check_claude(Settings(), client=fake)
+        self.assertEqual(result.status, setup_check.FAIL)
+        self.assertIn("rejected", result.detail)
+
+    def test_runway_responses(self):
+        from services import setup_check
+
+        cases = [
+            (self._resp(200, {"creditBalance": 250}), setup_check.OK, "250 credits"),
+            (self._resp(200, {"creditBalance": 0}), setup_check.WARN, "0 credits"),
+            (self._resp(401), setup_check.FAIL, "rejected"),
+            (self._resp(404), setup_check.WARN, "wasn't found"),
+            (self._resp(500, text="boom"), setup_check.FAIL, "500"),
+        ]
+        with self._settings(RUNWAYML_API_SECRET=self.KEY):
+            for response, status, words in cases:
+                session = mock.MagicMock()
+                session.get.return_value = response
+                result = setup_check.check_runway(Settings(), session=session)
+                self.assertEqual(result.status, status, words)
+                self.assertIn(words, result.detail)
+            headers = session.get.call_args.kwargs["headers"]
+            self.assertEqual(headers["X-Runway-Version"], Settings().runway_api_version)
+
+    def test_missing_keys_are_skipped(self):
+        from services import setup_check
+
+        settings = Settings()
+        with mock.patch.object(Settings, "anthropic_api_key", None), \
+                mock.patch.object(Settings, "runway_api_key", None):
+            self.assertEqual(setup_check.check_claude(settings).status, setup_check.SKIP)
+            self.assertEqual(setup_check.check_runway(settings).status, setup_check.SKIP)
+
+    def test_gtts_failure_is_reported_not_raised(self):
+        from gtts.tts import gTTSError
+
+        from services import setup_check
+
+        with mock.patch("gtts.gTTS.save", side_effect=gTTSError("offline")):
+            self.assertEqual(setup_check.check_gtts(Settings()).status, setup_check.FAIL)
+
+    def test_report_never_contains_key(self):
+        from services import setup_check
+
+        session = mock.MagicMock()
+        session.get.return_value = self._resp(401)
+        with self._settings(RUNWAYML_API_SECRET=self.KEY):
+            text = setup_check.as_text([setup_check.check_runway(Settings(), session=session)])
+        self.assertNotIn(self.KEY, text)
+        self.assertTrue(text.startswith("❌ Runway (video)"))
+
+    @unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
+    def test_ffmpeg_check(self):
+        from services import setup_check
+
+        self.assertIn(setup_check.check_ffmpeg().status, (setup_check.OK, setup_check.WARN))
+
+
 @unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
 class EndToEndMockTests(unittest.TestCase):
     def test_full_pipeline_offline(self):

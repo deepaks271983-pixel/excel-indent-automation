@@ -24,6 +24,7 @@ from core.project_store import ProjectStore  # noqa: E402
 from services.batch import (  # noqa: E402
     MAX_TOPICS, BatchOptions, estimate_runway_clips, parse_topics, run_batch, zip_videos,
 )
+from services import setup_check  # noqa: E402
 from services.video_editor import LOGO_EXTENSIONS, LOGO_POSITIONS  # noqa: E402
 from services.script_generator import (  # noqa: E402
     SPLIT_MODES, TONES, ScriptGenerationError, demo_project, generate_script, project_from_own_script,
@@ -99,6 +100,17 @@ with st.sidebar:
     for name, ok in settings.secret_status().items():
         st.write(("✅ " if ok else "❌ ") + f"`{name}`")
     st.write(("✅ " if ffmpeg_available() else "❌ ") + "FFmpeg")
+    if st.button("🩺 Check setup", help="Tests each key and tool. Free: nothing is generated."):
+        with st.spinner("Checking…"):
+            st.session_state["setup_check"] = setup_check.run_all(settings)
+    checks = st.session_state.get("setup_check")
+    if checks:
+        for r in checks:
+            st.markdown(f"{setup_check.ICONS[r.status]} **{r.name}**  \n{r.detail}")
+            if r.fix and r.status != setup_check.OK:
+                st.caption(f"→ {r.fix}")
+        with st.expander("Copy results"):
+            st.code(setup_check.as_text(checks), language=None)
     st.caption("Keys are read from environment variables or `.streamlit/secrets.toml`. "
                "Values are never shown.")
 

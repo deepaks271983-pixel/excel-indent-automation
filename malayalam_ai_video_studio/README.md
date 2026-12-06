@@ -25,6 +25,7 @@ malayalam_ai_video_studio/
 │   ├── project_store.py         # Saves projects to output/projects/<id>/project.json
 │   └── pipeline.py              # Runs the steps: clips → voice → subtitles → render
 ├── services/
+│   ├── setup_check.py           # "Check setup" button: free key/tool checks
 │   ├── batch.py                 # Several videos in one run, ZIP + CSV summary
 │   ├── script_generator.py      # Claude API, structured JSON output (Pydantic)
 │   ├── runway_client.py         # Runway API: create task → poll → download (+ offline mock)
@@ -99,6 +100,19 @@ streamlit run app.py
 ```
 
 Run it from this folder so Streamlit finds `.streamlit/secrets.toml`.
+
+### 5. Check your setup
+Click **🩺 Check setup** in the sidebar. It tests everything in a few seconds, and nothing is generated or charged:
+
+| Check | How |
+|---|---|
+| FFmpeg | installed, and includes libass for subtitles |
+| Malayalam font | Noto Sans Malayalam installed, or font files in `assets/fonts/` |
+| Claude | looks up the model with your key (no text generated) |
+| Runway | reads your account's credit balance |
+| gTTS | speaks one Malayalam word |
+
+Each line shows ✅ / ⚠️ / ❌ / ➖ (not set up) with how to fix it. **Copy results** gives a plain-text report you can paste when asking for help. It never contains your keys.
 
 ---
 
