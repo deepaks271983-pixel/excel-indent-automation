@@ -474,6 +474,78 @@ class LogoRenderTests(unittest.TestCase):
             self.assertGreater(r, 180)
 
 
+class BatchHelperTests(unittest.TestCase):
+    def test_parse_topics(self):
+        from services.batch import parse_topics
+
+        text = "മഴക്കാലം\n\n- Onam sadya\n# comment\nമഴക്കാലം\n  • Munnar  \n"
+        self.assertEqual(parse_topics(text), ["മഴക്കാലം", "Onam sadya", "Munnar"])
+
+    def test_clip_estimate(self):
+        from services.batch import BatchOptions, estimate_runway_clips
+
+        self.assertEqual(estimate_runway_clips(3, BatchOptions(use_mock_video=True)), 0)
+        self.assertEqual(estimate_runway_clips(3, BatchOptions(use_mock_video=False, num_scenes=5)), 15)
+
+    def test_safe_filename_keeps_malayalam(self):
+        from services.batch import safe_filename
+
+        self.assertEqual(safe_filename("കേരളത്തിലെ മഴക്കാലം: 2026!"), "കേരളത്തിലെ_മഴക്കാലം_2026")
+        self.assertEqual(safe_filename("???"), "video")
+
+    def test_limits(self):
+        from services.batch import BatchOptions, run_batch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ProjectStore(Path(tmp))
+            with self.assertRaises(ValueError):
+                run_batch([], BatchOptions(), Settings(), store)
+            with self.assertRaises(ValueError):
+                run_batch([f"t{i}" for i in range(21)], BatchOptions(), Settings(), store)
+
+
+@unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
+class BatchRunTests(unittest.TestCase):
+    def test_batch_continues_after_a_failure(self):
+        import csv
+        import zipfile
+
+        from services.batch import BatchOptions, run_batch, zip_videos
+        from services.script_generator import ScriptGenerationError
+
+        def fake_script(req, settings):
+            if req.topic == "bad topic":
+                raise ScriptGenerationError("Claude declined this topic.")
+            project = demo_project(req.topic, settings.aspect)
+            project.title = f"വീഡിയോ {req.topic}"
+            project.scenes = project.scenes[:2]
+            return project
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings()
+            store = ProjectStore(Path(tmp))
+            options = BatchOptions(tts_provider="silent", voice_gender="male", voice_speed=1.2,
+                                   burn_subtitles=True, use_mock_video=True)
+            steps = []
+            results, batch_dir = run_batch(["one", "bad topic", "two"], options, settings, store,
+                                           progress=lambda m, f: steps.append(f), script_fn=fake_script)
+            self.assertEqual([r.status for r in results], ["done", "failed", "done"])
+            self.assertIn("declined", results[1].error)
+            self.assertTrue(all(Path(r.video_path).exists() for r in results if r.status == "done"))
+            self.assertEqual(steps[-1], 1.0)
+            self.assertEqual(steps, sorted(steps))  # progress only moves forward
+            saved = store.load(results[0].project_id)
+            self.assertEqual((saved.voice_gender, saved.voice_speed), ("male", 1.2))
+
+            with open(batch_dir / "summary.csv", encoding="utf-8-sig") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual([r["status"] for r in rows], ["done", "failed", "done"])
+
+            with zipfile.ZipFile(zip_videos(results, batch_dir)) as zf:
+                self.assertEqual(sorted(zf.namelist()),
+                                 ["01_വീഡിയോ_one.mp4", "03_വീഡിയോ_two.mp4", "summary.csv"])
+
+
 @unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
 class EndToEndMockTests(unittest.TestCase):
     def test_full_pipeline_offline(self):

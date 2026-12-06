@@ -7,6 +7,7 @@ Run from this folder (so Streamlit finds .streamlit/secrets.toml here):
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -20,6 +21,9 @@ from config import ASPECT_PRESETS, DEFAULT_ASPECT, TTS_PROVIDERS, VOICE_GENDERS,
 from core.models import Scene, ScriptRequest, VideoProject  # noqa: E402
 from core.pipeline import Pipeline, parse_voice_signature, voice_signature  # noqa: E402
 from core.project_store import ProjectStore  # noqa: E402
+from services.batch import (  # noqa: E402
+    MAX_TOPICS, BatchOptions, estimate_runway_clips, parse_topics, run_batch, zip_videos,
+)
 from services.video_editor import LOGO_EXTENSIONS, LOGO_POSITIONS  # noqa: E402
 from services.script_generator import (  # noqa: E402
     SPLIT_MODES, TONES, ScriptGenerationError, demo_project, generate_script, project_from_own_script,
@@ -130,8 +134,8 @@ if project:
     st.caption(f"Project **{project.title}** · `{project.project_id}` · {project.aspect} · "
                f"{len(project.scenes)} scenes · ~{project.total_duration:.0f}s")
 
-tab_script, tab_visuals, tab_voice, tab_subs, tab_render = st.tabs(
-    ["1 · Script", "2 · Visuals (Runway)", "3 · Voice-over", "4 · Subtitles", "5 · Edit & Export"])
+tab_script, tab_visuals, tab_voice, tab_subs, tab_render, tab_batch = st.tabs(
+    ["1 · Script", "2 · Visuals (Runway)", "3 · Voice-over", "4 · Subtitles", "5 · Edit & Export", "6 · Batch"])
 
 # ---------------------------------------------------------------- 1. script
 with tab_script:
@@ -401,3 +405,102 @@ with tab_render:
             st.video(project.final_video_path)
             file_download("⬇ Download MP4", project.final_video_path, "video/mp4", "dl_mp4")
             st.text_area("Caption to post", project.description + "\n\n" + " ".join(project.hashtags))
+
+# ---------------------------------------------------------------- 6. batch
+STATUS_LABELS = {"done": "✅ Done", "done_with_warnings": "⚠️ Done (some clips failed)", "failed": "❌ Failed"}
+
+with tab_batch:
+    st.subheader("Make several videos at once")
+    st.caption("One topic per line. Every video uses the settings below and the sidebar "
+               "(format, voice engine, mock mode, Runway mode). Videos are made one after another.")
+    if not ffmpeg_available():
+        st.error("FFmpeg is not installed — see README.")
+    else:
+        b_source = st.radio("Scripts", ["claude", "demo"], horizontal=True, key="batch_source",
+                            format_func={"claude": "✨ Claude writes each script",
+                                         "demo": "Demo script for every topic (offline test)"}.get)
+        topics_text = st.text_area("Topics", height=160, key="batch_topics",
+                                   placeholder="കേരളത്തിലെ മഴക്കാല യാത്രകൾ\nOnam sadya recipes\nMunnar travel tips")
+        topics = parse_topics(topics_text)
+
+        c1, c2, c3 = st.columns(3)
+        b_tone = c1.selectbox("Tone", TONES, key="batch_tone")
+        b_seconds = c2.slider("Length per video (s)", 15, 120, 40, step=5, key="batch_len")
+        b_scenes = c3.slider("Scenes per video", 2, 10, 5, key="batch_scenes")
+        c4, c5, c6 = st.columns(3)
+        b_gender = c4.radio("Voice", VOICE_GENDERS, horizontal=True, format_func=GENDER_LABELS.get,
+                            key="batch_gender")
+        b_speed = c5.select_slider("Speaking speed", SPEED_STEPS, value=1.0, format_func=speed_label,
+                                   key="batch_speed")
+        b_burn = c6.checkbox("Burn subtitles", value=True, key="batch_burn")
+
+        with st.expander("🏷 Logo for every video (optional)"):
+            b_logo = st.file_uploader("Logo image", type=list(LOGO_EXTENSIONS), key="batch_logo")
+            l1, l2, l3 = st.columns(3)
+            b_logo_pos = l1.selectbox("Position", LOGO_POSITIONS, key="batch_logo_pos",
+                                      format_func=lambda p: p.replace("-", " ").title())
+            b_logo_size = l2.slider("Size (% of width)", 5, 35, 15, key="batch_logo_size") / 100
+            b_logo_op = l3.slider("Opacity (%)", 10, 100, 85, key="batch_logo_op") / 100
+
+        options = BatchOptions(
+            script_source=b_source, tone=b_tone, target_seconds=b_seconds, num_scenes=b_scenes,
+            use_mock_video=use_mock, runway_mode=runway_mode, tts_provider=tts_name,
+            voice_gender=b_gender, voice_speed=b_speed, burn_subtitles=b_burn,
+            subtitle_max_chars=22 if aspect == "9:16" else 36,
+            logo_position=b_logo_pos, logo_size=b_logo_size, logo_opacity=b_logo_op,
+        )
+
+        problems = []
+        if not topics:
+            problems.append("Add at least one topic.")
+        if len(topics) > MAX_TOPICS:
+            problems.append(f"Please use at most {MAX_TOPICS} topics (you have {len(topics)}).")
+        if b_source == "claude" and not settings.anthropic_api_key:
+            problems.append("ANTHROPIC_API_KEY is not set — add it, or choose the demo script.")
+        if not use_mock and not settings.runway_api_key:
+            problems.append("RUNWAYML_API_SECRET is not set — add it, or switch on mock mode in the sidebar.")
+        for p in problems:
+            st.warning(p)
+
+        clips = estimate_runway_clips(len(topics), options)
+        st.markdown(f"**{len(topics)} video(s)** · about **{len(topics) * b_seconds // 60} min "
+                    f"{len(topics) * b_seconds % 60} s** of video · "
+                    + (f"**~{clips} Runway clips** (paid credits)" if clips else "mock clips (no Runway credits)"))
+        confirmed = True
+        if clips:
+            confirmed = st.checkbox(f"I understand this uses about {clips} Runway generations", key="batch_ok")
+
+        if st.button("🚀 Make all videos", type="primary", disabled=bool(problems) or not confirmed):
+            if b_logo is not None:
+                logo_dest = settings.output_dir / "batch_logo" / ("logo" + Path(b_logo.name).suffix.lower())
+                logo_dest.parent.mkdir(parents=True, exist_ok=True)
+                logo_dest.write_bytes(b_logo.getvalue())
+                options.logo_path = str(logo_dest)
+            batch_settings = dataclasses.replace(settings, aspect=aspect)
+            results, batch_dir = run_batch(topics, options, batch_settings, store, progress_ui())
+            st.session_state["batch_results"] = (results, str(batch_dir))
+            st.rerun()
+
+        saved = st.session_state.get("batch_results")
+        if saved:
+            results, batch_dir = saved
+            done = sum(r.status != "failed" for r in results)
+            st.success(f"Finished: {done} of {len(results)} video(s) made.")
+            st.dataframe(
+                [{"Topic": r.topic, "Result": STATUS_LABELS.get(r.status, r.status), "Title": r.title,
+                  "Seconds": r.seconds, "Notes": r.error or "; ".join(r.warnings)} for r in results],
+                hide_index=True, width="stretch")
+            for i, r in enumerate(results):
+                if r.video_path and Path(r.video_path).exists():
+                    with st.expander(f"▶ {i + 1}. {r.title or r.topic}"):
+                        st.video(r.video_path)
+                        file_download("⬇ Download MP4", r.video_path, "video/mp4", f"batch_dl_{i}")
+                        if r.project_id and st.button("Open this project to edit", key=f"batch_open_{i}"):
+                            st.session_state["project"] = store.load(r.project_id)
+                            st.rerun()
+            if done:
+                zip_path = Path(batch_dir) / "videos.zip"
+                if not zip_path.exists():
+                    zip_path = zip_videos(results, Path(batch_dir))
+                file_download(f"⬇ Download all {done} videos (ZIP)", str(zip_path), "application/zip", "batch_zip")
+            file_download("⬇ Summary (CSV)", str(Path(batch_dir) / "summary.csv"), "text/csv", "batch_csv")

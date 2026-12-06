@@ -25,6 +25,7 @@ malayalam_ai_video_studio/
 │   ├── project_store.py         # Saves projects to output/projects/<id>/project.json
 │   └── pipeline.py              # Runs the steps: clips → voice → subtitles → render
 ├── services/
+│   ├── batch.py                 # Several videos in one run, ZIP + CSV summary
 │   ├── script_generator.py      # Claude API, structured JSON output (Pydantic)
 │   ├── runway_client.py         # Runway API: create task → poll → download (+ offline mock)
 │   ├── tts_engine.py            # gTTS / Google Cloud / Azure / silent providers
@@ -171,6 +172,15 @@ In **5 · Edit & Export → 🏷 Logo / watermark**, upload a PNG, JPG or WEBP l
 - **👁 Preview logo** shows one frame with the logo, so you can check it before rendering.
 - The logo sits under the subtitles, so it never covers them. On 9:16 videos the app suggests a top corner, because Reels/Shorts cover the bottom corners with their own buttons.
 - The logo and its settings are saved with the project. **🗑 Remove logo** takes it off.
+
+### Batch: several videos at once
+In **6 · Batch**, paste up to 20 topics, one per line. Blank lines, `#` comments and duplicates are ignored.
+
+- All videos share the settings in the tab (tone, length, scenes per video, voice, speed, subtitles, optional logo) and in the sidebar (format, voice engine, mock mode, Runway mode).
+- Before you start, it shows how many videos and minutes you'll get, and how many **Runway clips** it will use. If real Runway credits would be spent, you must tick a confirmation box first.
+- Videos are made one after another. If one topic fails (for example, Claude declines it), the error is recorded and the batch carries on.
+- **Results:** a table with each video's status, a player and download button per video, **Download all (ZIP)** (files named `01_<title>.mp4` and so on), and a **summary CSV**. Every video is also saved as a normal project that you can open and edit.
+- *Demo script for every topic* runs the whole batch offline, with no Claude key, for testing.
 
 ---
 
