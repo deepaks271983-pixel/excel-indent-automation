@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -12,6 +13,32 @@ from utils.ffmpeg_utils import run_ffmpeg
 log = logging.getLogger(__name__)
 
 FONT_EXTENSIONS = {".ttf", ".otf", ".ttc"}
+LOGO_EXTENSIONS = ("png", "jpg", "jpeg", "webp")
+LOGO_POSITIONS = ("top-right", "top-left", "bottom-right", "bottom-left")
+
+
+@dataclass
+class LogoOptions:
+    """Logo / watermark placed on every frame."""
+
+    path: Path
+    position: str = "top-right"
+    size: float = 0.15      # logo width as a fraction of the video width
+    opacity: float = 0.85   # 0 = invisible, 1 = solid
+    margin: float = 0.04    # gap from the edges, as a fraction of the video width
+
+    def filter(self, input_label: str, video_width: int) -> tuple[str, str]:
+        """(chain that prepares the logo as [logo], overlay x:y expression)."""
+        if self.position not in LOGO_POSITIONS:
+            raise ValueError(f"Unknown logo position: {self.position}")
+        width = max(16, round(video_width * min(max(self.size, 0.03), 0.6)) // 2 * 2)
+        alpha = min(max(self.opacity, 0.0), 1.0)
+        m = round(video_width * self.margin)
+        chain = (f"[{input_label}]scale={width}:-2,format=rgba,"
+                 f"colorchannelmixer=aa={alpha:.2f}[logo]")
+        x = f"main_w-overlay_w-{m}" if self.position.endswith("right") else f"{m}"
+        y = f"main_h-overlay_h-{m}" if self.position.startswith("bottom") else f"{m}"
+        return chain, f"{x}:{y}"
 
 
 def fit_clip(src: Path | None, dst: Path, duration: float, width: int, height: int, fps: int) -> Path:
@@ -69,13 +96,28 @@ def _fonts_dir_arg(fonts_dir: Path | None, cwd: Path) -> str:
 
 def build_final_command(video: Path, narration: Path, out: Path, total: float,
                         subtitles_name: str | None, fonts_arg: str = "",
-                        music: Path | None = None, music_volume: float = 0.15) -> list[str]:
-    """ffmpeg args for the final render (paths absolute; subtitles relative to cwd)."""
+                        music: Path | None = None, music_volume: float = 0.15,
+                        logo: LogoOptions | None = None, video_width: int = 1080) -> list[str]:
+    """ffmpeg args for the final render (paths absolute; subtitles relative to cwd).
+
+    Video chain: [0:v] -> logo overlay (optional) -> subtitles (optional) -> [v].
+    Subtitles go last so they are never hidden behind the logo.
+    """
     args = ["-i", str(video), "-i", str(narration)]
     if music:
         args += ["-stream_loop", "-1", "-i", str(music)]
-
-    vchain = f"[0:v]ass={subtitles_name}{fonts_arg}[v]" if subtitles_name else "[0:v]null[v]"
+    vparts, current = [], "0:v"
+    if logo:
+        args += ["-i", str(logo.path)]
+        logo_index = 3 if music else 2
+        chain, xy = logo.filter(f"{logo_index}:v", video_width)
+        vparts += [chain, f"[{current}][logo]overlay={xy}:format=auto[withlogo]"]
+        current = "withlogo"
+    if subtitles_name:
+        vparts.append(f"[{current}]ass={subtitles_name}{fonts_arg}[v]")
+    else:
+        vparts.append(f"[{current}]null[v]")
+    vchain = ";".join(vparts)
     if music:
         achain = (f"[1:a]asplit=2[n1][n2];[2:a]volume={music_volume:.2f}[m];"
                   f"[m][n1]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck];"
@@ -94,6 +136,7 @@ def render_video(scenes_media: list[tuple[Path | None, Path | None, float]], wor
                  out_path: Path, width: int, height: int, fps: int,
                  ass_path: Path | None = None, fonts_dir: Path | None = None,
                  music: Path | None = None, music_volume: float = 0.15,
+                 logo: LogoOptions | None = None,
                  progress: Callable[[str, float], None] | None = None) -> Path:
     """Render the final video.
 
@@ -127,7 +170,24 @@ def render_video(scenes_media: list[tuple[Path | None, Path | None, float]], wor
         subtitles_name=ass_path.name if ass_path else None,
         fonts_arg=_fonts_dir_arg(fonts_dir, cwd) if ass_path else "",
         music=music.resolve() if music else None, music_volume=music_volume,
+        logo=LogoOptions(logo.path.resolve(), logo.position, logo.size, logo.opacity, logo.margin)
+        if logo else None,
+        video_width=width,
     )
     run_ffmpeg(args, cwd=cwd)
     report("Done", 1.0)
     return out_path
+
+
+def preview_logo(frame_source: Path | None, logo: LogoOptions, out_png: Path,
+                 width: int, height: int) -> Path:
+    """One still frame (from the first clip, or a dark frame) with the logo on it."""
+    if frame_source and Path(frame_source).exists():
+        inputs = ["-i", str(frame_source)]
+    else:
+        inputs = ["-f", "lavfi", "-i", f"color=c=0x333333:s={width}x{height}:d=1"]
+    chain, xy = logo.filter("1:v", width)
+    graph = (f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
+             f"crop={width}:{height},setsar=1[bg];{chain};[bg][logo]overlay={xy}:format=auto")
+    run_ffmpeg([*inputs, "-i", str(logo.path), "-filter_complex", graph, "-frames:v", "1", "-q:v", "3", str(out_png)])
+    return out_png

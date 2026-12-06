@@ -326,6 +326,85 @@ class SpeedAudioTests(unittest.TestCase):
             self.assertAlmostEqual(fast, normal / 1.25, delta=0.05)
 
 
+class LogoFilterTests(unittest.TestCase):
+    def test_positions(self):
+        from services.video_editor import LogoOptions
+
+        expected = {
+            "top-right": "main_w-overlay_w-43:43",
+            "top-left": "43:43",
+            "bottom-right": "main_w-overlay_w-43:main_h-overlay_h-43",
+            "bottom-left": "43:main_h-overlay_h-43",
+        }
+        for position, xy in expected.items():
+            chain, got = LogoOptions(Path("l.png"), position, 0.15, 0.85).filter("2:v", 1080)
+            self.assertEqual(got, xy, position)
+        self.assertIn("scale=162:-2", chain)          # 15 % of 1080, even number
+        self.assertIn("colorchannelmixer=aa=0.85", chain)
+
+    def test_bad_position(self):
+        from services.video_editor import LogoOptions
+
+        with self.assertRaises(ValueError):
+            LogoOptions(Path("l.png"), "middle").filter("2:v", 1080)
+
+    def test_logo_input_index_and_order(self):
+        from services.video_editor import LogoOptions
+
+        logo = LogoOptions(Path("/logo.png"))
+        no_music = video_editor.build_final_command(Path("/v.mp4"), Path("/n.wav"), Path("/o.mp4"), 5,
+                                                    "subtitles.ass", logo=logo)
+        graph = no_music[no_music.index("-filter_complex") + 1]
+        self.assertIn("[2:v]scale=", graph)
+        self.assertLess(graph.index("overlay="), graph.index("ass=subtitles.ass"))  # subtitles on top
+        with_music = video_editor.build_final_command(Path("/v.mp4"), Path("/n.wav"), Path("/o.mp4"), 5,
+                                                      None, music=Path("/m.mp3"), logo=logo)
+        graph = with_music[with_music.index("-filter_complex") + 1]
+        self.assertIn("[3:v]scale=", graph)
+        self.assertIn("[withlogo]null[v]", graph)
+
+    def test_no_logo_keeps_old_graph(self):
+        args = video_editor.build_final_command(Path("/v.mp4"), Path("/n.wav"), Path("/o.mp4"), 5, None)
+        self.assertIn("[0:v]null[v]", args[args.index("-filter_complex") + 1])
+
+
+def _pixel(path: Path, x: int, y: int) -> tuple[int, int, int]:
+    import subprocess
+
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", f"crop=2:2:{x}:{y}",
+                          "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                         capture_output=True, check=True).stdout
+    return raw[0], raw[1], raw[2]
+
+
+@unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
+class LogoRenderTests(unittest.TestCase):
+    def test_render_puts_logo_in_chosen_corner(self):
+        from utils.ffmpeg_utils import run_ffmpeg
+
+        with tempfile.TemporaryDirectory() as tmp:
+            logo = Path(tmp) / "logo.png"
+            run_ffmpeg(["-f", "lavfi", "-i", "color=c=red:s=200x100", "-frames:v", "1", str(logo)])
+            settings = Settings()
+            store = ProjectStore(Path(tmp))
+            project = demo_project("", "9:16")
+            project.scenes = project.scenes[:1]
+            project.logo_path, project.logo_position, project.logo_opacity = str(logo), "top-right", 1.0
+            pipe = Pipeline(project, settings, store)
+            pipe.generate_voice(provider=SilentTTSProvider())
+            out = pipe.render(burn_subtitles=False)
+            # Logo: 15 % of 1080 = 162 px wide, 43 px margin -> covers x 875..1036, y 43..123.
+            r, g, b = _pixel(out, 950, 80)
+            self.assertGreater(r, 180)
+            self.assertLess(g, 80)
+            r, g, b = _pixel(out, 100, 80)      # top-left stays dark
+            self.assertLess(r, 60)
+
+            preview = pipe.preview_logo()
+            r, g, b = _pixel(preview, 950, 80)
+            self.assertGreater(r, 180)
+
+
 @unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
 class EndToEndMockTests(unittest.TestCase):
     def test_full_pipeline_offline(self):

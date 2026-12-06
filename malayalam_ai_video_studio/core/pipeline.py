@@ -137,6 +137,22 @@ class Pipeline:
         self.save()
         return srt, ass
 
+    # ---------- logo / watermark ----------
+    def logo_options(self) -> video_editor.LogoOptions | None:
+        p = self.project
+        if not (p.logo_path and Path(p.logo_path).exists()):
+            return None
+        return video_editor.LogoOptions(Path(p.logo_path), p.logo_position, p.logo_size, p.logo_opacity)
+
+    def preview_logo(self) -> Path:
+        logo = self.logo_options()
+        if logo is None:
+            raise ValueError("Upload a logo first.")
+        first = next((Path(s.clip_path) for s in self.project.scenes
+                      if s.clip_path and Path(s.clip_path).exists()), None)
+        out = self.store.path(self.project, "render", "logo_preview.jpg")
+        return video_editor.preview_logo(first, logo, out, self.settings.width, self.settings.height)
+
     # ---------- render ----------
     def render(self, burn_subtitles: bool = True, progress: Progress = _noop) -> Path:
         media = [
@@ -156,6 +172,7 @@ class Pipeline:
             fonts_dir=self.settings.fonts_dir,
             music=Path(music) if music and Path(music).exists() else None,
             music_volume=self.project.music_volume,
+            logo=self.logo_options(),
             progress=progress,
         )
         self.project.final_video_path = str(out)

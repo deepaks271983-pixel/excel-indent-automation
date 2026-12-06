@@ -6,7 +6,7 @@ A Streamlit app that turns a topic into a finished **Malayalam short video**:
 2. **Visuals:** Runway generates one AI video clip per scene.
 3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice and **speaking speed**.
 4. **Subtitles:** Malayalam `.srt` + styled `.ass`, timed to the voice-over.
-5. **Edit:** FFmpeg fits each clip to its narration, joins the scenes, mixes in background music (lowered automatically under the voice), burns in the subtitles and exports an MP4.
+5. **Edit:** FFmpeg fits each clip to its narration, joins the scenes, mixes in background music (lowered automatically under the voice), adds your **logo watermark**, burns in the subtitles and exports an MP4.
 
 Default output is **9:16 (1080×1920)** for Reels / Shorts; 16:9 and 1:1 are also available.
 
@@ -151,7 +151,17 @@ Pick **👩 Female** or **👨 Male** and a **speaking speed** in the *Voice-ove
 1. Each clip is scaled and cropped to the frame, then looped or trimmed to the scene length.
 2. Scenes are joined without re-encoding.
 3. Narration audio is padded and joined per scene.
-4. The final pass burns in the subtitles with libass, mixes the voice with background music (which is lowered under the voice using a sidechain compressor), and encodes H.264 + AAC with `+faststart`.
+4. The final pass adds the logo watermark (if any), burns in the subtitles with libass, mixes the voice with background music (which is lowered under the voice using a sidechain compressor), and encodes H.264 + AAC with `+faststart`.
+
+### Logo / watermark
+In **5 · Edit & Export → 🏷 Logo / watermark**, upload a PNG, JPG or WEBP logo. A transparent PNG looks best.
+
+- **Position:** top right (default), top left, bottom right or bottom left, with a margin of 4% of the video width from the edges.
+- **Size:** 5–35% of the video width (default 15%). The height follows the logo's own shape.
+- **Opacity:** 10–100% (default 85%).
+- **👁 Preview logo** shows one frame with the logo, so you can check it before rendering.
+- The logo sits under the subtitles, so it never covers them. On 9:16 videos the app suggests a top corner, because Reels/Shorts cover the bottom corners with their own buttons.
+- The logo and its settings are saved with the project. **🗑 Remove logo** takes it off.
 
 ---
 

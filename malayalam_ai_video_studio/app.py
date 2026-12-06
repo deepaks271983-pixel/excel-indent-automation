@@ -20,6 +20,7 @@ from config import ASPECT_PRESETS, DEFAULT_ASPECT, TTS_PROVIDERS, VOICE_GENDERS,
 from core.models import Scene, ScriptRequest, VideoProject  # noqa: E402
 from core.pipeline import Pipeline, parse_voice_signature, voice_signature  # noqa: E402
 from core.project_store import ProjectStore  # noqa: E402
+from services.video_editor import LOGO_EXTENSIONS, LOGO_POSITIONS  # noqa: E402
 from services.script_generator import TONES, ScriptGenerationError, demo_project, generate_script  # noqa: E402
 from utils.ffmpeg_utils import ffmpeg_available  # noqa: E402
 from utils.logging_setup import setup_logging  # noqa: E402
@@ -320,6 +321,44 @@ with tab_render:
             project.background_music_path = str(dest)
         project.music_volume = st.slider("Music volume", 0.0, 0.6, float(project.music_volume), 0.05,
                                          help="Music is automatically lowered while the narration plays.")
+
+        with st.expander("🏷 Logo / watermark", expanded=bool(project.logo_path)):
+            st.caption("A transparent PNG looks best. The logo appears on every frame, "
+                       "under the subtitles.")
+            upload_key = f"logo_up_{project.project_id}_{st.session_state.get('logo_resets', 0)}"
+            logo_file = st.file_uploader("Logo image", type=list(LOGO_EXTENSIONS), key=upload_key)
+            if logo_file is not None:
+                dest = store.path(project, "uploads", "logo" + Path(logo_file.name).suffix.lower())
+                dest.write_bytes(logo_file.getvalue())
+                project.logo_path = str(dest)
+            if project.logo_path and Path(project.logo_path).exists():
+                c1, c2, c3 = st.columns(3)
+                project.logo_position = c1.selectbox(
+                    "Position", LOGO_POSITIONS, index=LOGO_POSITIONS.index(project.logo_position)
+                    if project.logo_position in LOGO_POSITIONS else 0,
+                    format_func=lambda p: p.replace("-", " ").title())
+                project.logo_size = c2.slider("Size (% of width)", 5, 35, round(project.logo_size * 100)) / 100
+                project.logo_opacity = c3.slider("Opacity (%)", 10, 100, round(project.logo_opacity * 100)) / 100
+                if project.aspect == "9:16" and project.logo_position.startswith("bottom"):
+                    st.info("On Reels/Shorts the bottom corners are often covered by the app's buttons "
+                            "and captions. A top corner is safer.")
+                b1, b2 = st.columns(2)
+                if b1.button("👁 Preview logo"):
+                    store.save(project)
+                    try:
+                        st.session_state["logo_preview"] = str(pipeline().preview_logo())
+                    except Exception as exc:  # noqa: BLE001
+                        st.error(str(exc))
+                if b2.button("🗑 Remove logo"):
+                    project.logo_path = None
+                    st.session_state["logo_resets"] = st.session_state.get("logo_resets", 0) + 1
+                    st.session_state.pop("logo_preview", None)
+                    store.save(project)
+                    st.rerun()
+                preview = st.session_state.get("logo_preview")
+                if preview and Path(preview).exists():
+                    st.image(preview, width=280 if project.aspect == "9:16" else 480)
+            store.save(project)
         if st.button("🎬 Render final video", type="primary"):
             try:
                 pipeline().render(burn_subtitles=burn, progress=progress_ui())
