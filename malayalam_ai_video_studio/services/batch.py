@@ -37,7 +37,7 @@ class BatchOptions:
     target_seconds: int = 45
     num_scenes: int = 6
     use_mock_video: bool = True
-    runway_mode: str = "image_to_video"
+    runway_mode: str = "image_to_video"    # or "animated" (free motion graphics, no Runway)
     tts_provider: str = "gtts"
     voice_gender: str = "female"
     voice_speed: float = 1.0
@@ -78,7 +78,9 @@ def parse_topics(text: str) -> list[str]:
 
 def estimate_runway_clips(n_topics: int, options: BatchOptions) -> int:
     """Clip generations a batch will request (keyframe image calls not counted)."""
-    return 0 if options.use_mock_video else n_topics * options.num_scenes
+    if options.use_mock_video or options.runway_mode == "animated":
+        return 0
+    return n_topics * options.num_scenes
 
 
 def _apply_options(project: VideoProject, options: BatchOptions) -> None:

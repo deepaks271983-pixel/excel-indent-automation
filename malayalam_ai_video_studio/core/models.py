@@ -23,6 +23,7 @@ class Scene:
     audio_path: str | None = None       # voice-over for this scene
     audio_duration: float | None = None
     runway_task_id: str | None = None
+    on_screen_text: str = ""            # headline for animated visuals ("" = first words of the narration)
     uid: str = field(default_factory=lambda: uuid.uuid4().hex[:8])  # stable id for UI widgets
 
     @property

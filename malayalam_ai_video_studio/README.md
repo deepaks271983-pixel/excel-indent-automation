@@ -3,7 +3,7 @@
 A Streamlit app that turns a topic into a finished **Malayalam short video**:
 
 1. **Script:** Claude writes a Malayalam script, split into scenes (narration + English visual prompt). Or **paste your own script**, and Claude only adds the visual prompts.
-2. **Visuals:** Runway generates one AI video clip per scene.
+2. **Visuals:** Runway generates one AI video clip per scene, or choose free **🎨 Animated text** motion graphics (no Runway needed).
 3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice and **speaking speed**.
 4. **Subtitles:** Malayalam `.srt` + styled `.ass`, timed to the voice-over.
 5. **Edit:** FFmpeg fits each clip to its narration, joins the scenes, mixes in background music (lowered automatically under the voice), adds your **logo watermark**, burns in the subtitles and exports an MP4, plus a **cover image** (thumbnail) with the title.
@@ -29,6 +29,7 @@ malayalam_ai_video_studio/
 │   ├── batch.py                 # Several videos in one run, ZIP + CSV summary
 │   ├── script_generator.py      # Claude API, structured JSON output (Pydantic)
 │   ├── runway_client.py         # Runway API: create task → poll → download (+ offline mock)
+│   ├── animated_visuals.py      # Free motion-graphics clips (FFmpeg + libass)
 │   ├── tts_engine.py            # gTTS / Google Cloud / Azure / silent providers
 │   ├── subtitle_generator.py    # Cue timing, SRT and ASS writers
 │   └── video_editor.py          # FFmpeg: fit, join, mix, burn subtitles, export
@@ -150,6 +151,15 @@ Choose **✍ Use my own script** in the *Script* tab and paste your Malayalam na
 - Tasks are polled at `GET /v1/tasks/{id}` until `SUCCEEDED` and then downloaded. Errors are reported per scene, so one failed scene doesn't stop the others.
 - Model names, ratios, the API version and timeouts are all set in `config.py` and can be overridden with environment variables. **Check them against the current Runway API docs before your first paid run.** Runway changes models and allowed values over time.
 - **Mock mode** makes placeholder clips with FFmpeg, or a slow zoom over your uploaded image. It costs no credits.
+
+### 🎨 Animated text visuals (free)
+Choose **Visuals → 🎨 Animated text** in the sidebar. This is the default when no Runway key is set.
+
+- Each scene becomes a motion-graphics clip: a slowly moving colour gradient (6 palettes, one per scene), an accent bar that grows in, the scene's **headline** popping in with a slow push-in, and soft floating dots. It fades out at the end of the scene.
+- The headline is the scene's **On-screen text** (Script tab). Leave it empty to use the first few words of the narration.
+- The text is drawn with libass, so Malayalam letters join correctly, and long words are shrunk to stay inside the frame. Subtitles appear below it.
+- It is made with FFmpeg on your computer: no API key, no credits, a few seconds per scene. The clips are remade at render time, so they always match the final voice-over length and your latest text.
+- Works in batch mode too (no Runway clips are counted).
 
 ### Voice-over
 Pick **👩 Female** or **👨 Male** and a **speaking speed** in the *Voice-over* tab. Both are saved with the project, and **▶ Preview voice** plays a short sample before you generate every scene.

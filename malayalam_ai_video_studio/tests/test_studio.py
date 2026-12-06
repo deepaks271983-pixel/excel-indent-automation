@@ -661,6 +661,66 @@ class CoverRenderTests(unittest.TestCase):
             self.assertNotEqual(from_clip, plain)
 
 
+class AnimatedVisualTests(unittest.TestCase):
+    def test_headline_is_first_words_of_first_sentence(self):
+        from services.animated_visuals import headline_for
+
+        self.assertEqual(headline_for("കേരളം സുന്ദരമാണ്. മഴ പെയ്യുന്നു."), "കേരളം സുന്ദരമാണ്")
+        long = headline_for("ഒന്ന് രണ്ട് മൂന്ന് നാല് അഞ്ച് ആറ് ഏഴ്.")
+        self.assertEqual(long, "ഒന്ന് രണ്ട് മൂന്ന് നാല് അഞ്ച്…")
+        self.assertEqual(headline_for(""), "")
+        self.assertEqual(headline_for("ഒരു ചായയും കുറച്ച് പഴം പൊരിയും, മഴക്കാലത്തിന്റെ രുചി."),
+                         "ഒരു ചായയും കുറച്ച് പഴം പൊരിയും…")
+
+    def test_ass_has_animated_headline_bar_and_dots(self):
+        from services.animated_visuals import animated_ass
+
+        ass = animated_ass("കേരളം {മഴ}", 1080, 1920, 5.0, index=2)
+        head = [line for line in ass.splitlines() if line.startswith("Dialogue: 2,")]
+        self.assertEqual(len(head), 1)
+        self.assertIn(r"\fad(250,300)", head[0])
+        self.assertIn("കേരളം (മഴ)", head[0])            # braces escaped
+        self.assertIn("0:00:05.00", head[0])
+        self.assertEqual(sum(line.startswith("Dialogue: 0,") for line in ass.splitlines()), 14)
+        self.assertIn(r"\t(0,450,\fscx100)", ass)       # growing accent bar
+
+    def test_animated_batch_needs_no_runway_clips(self):
+        from services.batch import BatchOptions, estimate_runway_clips
+
+        self.assertEqual(estimate_runway_clips(3, BatchOptions(use_mock_video=False, runway_mode="animated")), 0)
+        self.assertEqual(estimate_runway_clips(3, BatchOptions(use_mock_video=False, num_scenes=4)), 12)
+
+
+@unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
+class AnimatedRenderTests(unittest.TestCase):
+    def test_animated_clips_follow_scene_length_and_text(self):
+        from services.animated_visuals import TASK_ID
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ProjectStore(Path(tmp))
+            project = demo_project("x", "16:9")
+            project.scenes = project.scenes[:2]
+            store.save(project)
+            settings = Settings()
+            pipe = Pipeline(project, settings, store)
+            errors = pipe.generate_all_clips(use_mock=False, mode="animated")   # no Runway key needed
+            self.assertEqual(errors, [])
+            first = project.scenes[0]
+            self.assertEqual(first.runway_task_id, TASK_ID)
+            self.assertAlmostEqual(probe_duration(Path(first.clip_path)), pipe.scene_seconds(first), delta=0.1)
+
+            # Longer voice-over and new text after the clips were made: render remakes them.
+            first.audio_duration = 7.0
+            first.on_screen_text = "പുതിയ തലക്കെട്ട്"
+            pipe.generate_voice(provider=SilentTTSProvider())
+            for scene in project.scenes:
+                scene.audio_duration = 7.0
+            out = pipe.render(burn_subtitles=False)
+            self.assertAlmostEqual(probe_duration(Path(first.clip_path)), 7.0 + settings.scene_padding, delta=0.1)
+            self.assertIn("പുതിയ തലക്കെട്ട്", Path(first.clip_path).with_suffix(".ass").read_text(encoding="utf-8"))
+            self.assertAlmostEqual(probe_duration(out), 2 * (7.0 + settings.scene_padding), delta=0.3)
+
+
 class SetupCheckTests(unittest.TestCase):
     KEY = "test-secret-value-123"
 

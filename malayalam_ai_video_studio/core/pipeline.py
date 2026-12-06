@@ -14,7 +14,7 @@ from typing import Callable
 from config import Settings
 from core.models import VideoProject
 from core.project_store import ProjectStore
-from services import subtitle_generator, video_editor
+from services import animated_visuals, subtitle_generator, video_editor
 from services.runway_client import MockRunwayClient, RunwayClient
 from services.tts_engine import TTSProvider, get_tts_provider
 from utils.ffmpeg_utils import probe_duration
@@ -63,8 +63,10 @@ class Pipeline:
     def generate_clip(self, index: int, use_mock: bool, mode: str = "image_to_video",
                       on_status: Callable[[str, float | None], None] | None = None) -> Path:
         scene = self.project.scenes[index]
-        client = self.make_video_client(use_mock)
         out = self.store.path(self.project, "clips", f"scene_{scene.uid}.mp4")
+        if mode == animated_visuals.ANIMATED_MODE:
+            return self.make_animated_clip(index, on_status)
+        client = self.make_video_client(use_mock)
         kwargs = dict(prompt=scene.visual_prompt, out_path=out, duration=scene.scene_duration,
                       reference_image=scene.reference_image, mode=mode,
                       keyframe_path=self.store.path(self.project, "images", f"scene_{scene.uid}.png"),
@@ -75,6 +77,21 @@ class Pipeline:
         scene.clip_path, scene.runway_task_id = str(path), task_id
         self.save()
         return path
+
+    def make_animated_clip(self, index: int,
+                           on_status: Callable[[str, float | None], None] | None = None) -> Path:
+        """Free motion-graphics clip for one scene (no Runway), as long as the scene."""
+        scene = self.project.scenes[index]
+        if on_status:
+            on_status("animating", None)
+        text = scene.on_screen_text.strip() or animated_visuals.headline_for(scene.narration)
+        out = self.store.path(self.project, "clips", f"scene_{scene.uid}.mp4")
+        animated_visuals.make_animated_clip(
+            text, out, self.scene_seconds(scene), self.settings.width, self.settings.height,
+            self.settings.fps, index=index, font=self.settings.subtitle_font, fonts_dir=self.settings.fonts_dir)
+        scene.clip_path, scene.runway_task_id = str(out), animated_visuals.TASK_ID
+        self.save()
+        return out
 
     def generate_all_clips(self, use_mock: bool, mode: str = "image_to_video",
                            progress: Progress = _noop, only_missing: bool = True) -> list[str]:
@@ -178,6 +195,11 @@ class Pipeline:
 
     # ---------- render ----------
     def render(self, burn_subtitles: bool = True, progress: Progress = _noop) -> Path:
+        # Animated clips are cheap: remake them so they match the final timing and on-screen text.
+        for i, s in enumerate(self.project.scenes):
+            if s.runway_task_id == animated_visuals.TASK_ID:
+                progress(f"Animating scene {i + 1}", 0.0)
+                self.make_animated_clip(i)
         media = [
             (Path(s.clip_path) if s.clip_path else None,
              Path(s.audio_path) if s.audio_path else None,

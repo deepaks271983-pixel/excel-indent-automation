@@ -25,6 +25,7 @@ from services.batch import (  # noqa: E402
     MAX_TOPICS, BatchOptions, estimate_runway_clips, parse_topics, run_batch, zip_videos,
 )
 from services import setup_check  # noqa: E402
+from services.animated_visuals import ANIMATED_MODE, headline_for  # noqa: E402
 from services.subtitle_generator import COVER_COLOURS, COVER_POSITIONS  # noqa: E402
 from services.video_editor import LOGO_EXTENSIONS, LOGO_POSITIONS  # noqa: E402
 from services.script_generator import (  # noqa: E402
@@ -134,12 +135,18 @@ with st.sidebar:
                             index=TTS_PROVIDERS.index(settings.tts_provider)
                             if settings.tts_provider in TTS_PROVIDERS else 0,
                             format_func=TTS_LABELS.get)
-    use_mock = st.toggle("Mock video mode (no Runway credits)", value=not settings.runway_api_key,
-                         help="Creates coloured placeholder clips with FFmpeg instead of calling Runway.")
-    runway_mode = st.radio("Runway generation", ["image_to_video", "text_to_video"],
-                           format_func={"image_to_video": "Keyframe image → video",
-                                        "text_to_video": "Text → video"}.get,
-                           disabled=use_mock)
+    visual_modes = [ANIMATED_MODE, "image_to_video", "text_to_video"]
+    runway_mode = st.radio("Visuals", visual_modes, index=1 if settings.runway_api_key else 0,
+                           format_func={ANIMATED_MODE: "🎨 Animated text (free, no Runway)",
+                                        "image_to_video": "🤖 Runway: keyframe image → video",
+                                        "text_to_video": "🤖 Runway: text → video"}.get,
+                           help="Animated text makes motion-graphics clips with FFmpeg: a moving colour "
+                                "background with each scene's headline. Runway makes AI video (paid credits).")
+    animated = runway_mode == ANIMATED_MODE
+    use_mock = st.toggle("Mock Runway mode (placeholder clips, no credits)", value=not settings.runway_api_key,
+                         help="Creates coloured placeholder clips with FFmpeg instead of calling Runway.",
+                         disabled=animated)
+    needs_runway_key = not animated and not use_mock and not settings.runway_api_key
 
 st.title("Malayalam AI Video Studio")
 project = current_project()
@@ -220,6 +227,11 @@ with tab_script:
                 scene.narration = st.text_area("Narration (Malayalam)", scene.narration, key=f"nar_{scene.uid}")
                 scene.visual_prompt = st.text_area("Visual prompt (English, for Runway)", scene.visual_prompt,
                                                    key=f"vis_{scene.uid}")
+                scene.on_screen_text = st.text_input(
+                    "On-screen text (animated visuals)", scene.on_screen_text, key=f"ost_{scene.uid}",
+                    placeholder=headline_for(scene.narration) or "Short headline for this scene",
+                    help="Big text shown in the middle of the scene with 🎨 Animated text visuals. "
+                         "Leave empty to use the first words of the narration.")
                 scene.duration_hint = float(st.slider("Duration hint (s)", 3, 10, int(scene.duration_hint),
                                                       key=f"dur_{scene.uid}"))
                 if st.button("🗑 Remove scene", key=f"del_{scene.uid}"):
@@ -245,16 +257,22 @@ with tab_visuals:
     if not project:
         st.info("Create or open a project first.")
     else:
-        if not use_mock and not settings.runway_api_key:
-            st.warning("RUNWAYML_API_SECRET is not set — switch on mock mode or add the key.")
-        st.caption("Each scene becomes one clip. Optionally upload a reference image per scene "
-                   "(used for image → video).")
+        if needs_runway_key:
+            st.warning("RUNWAYML_API_SECRET is not set — choose 🎨 Animated text, switch on mock mode, or add the key.")
+        if animated:
+            st.caption("🎨 Animated text: each scene gets a moving colour background with its on-screen text "
+                       "(edit it in the Script tab). Free, made on this computer, and remade at render time "
+                       "so it always matches the voice-over.")
+        else:
+            st.caption("Each scene becomes one clip. Optionally upload a reference image per scene "
+                       "(used for image → video).")
         for i, scene in enumerate(project.scenes):
             with st.container(border=True):
                 c1, c2 = st.columns([2, 1])
-                c1.markdown(f"**Scene {i + 1}** — {scene.visual_prompt or '_no prompt_'}")
-                upload = c1.file_uploader("Reference image", type=["png", "jpg", "jpeg", "webp"],
-                                          key=f"img_{scene.uid}")
+                label = (scene.on_screen_text or headline_for(scene.narration)) if animated else scene.visual_prompt
+                c1.markdown(f"**Scene {i + 1}** — {label or '_no prompt_'}")
+                upload = None if animated else c1.file_uploader(
+                    "Reference image", type=["png", "jpg", "jpeg", "webp"], key=f"img_{scene.uid}")
                 if upload is not None:
                     dest = store.path(project, "uploads", f"scene_{scene.uid}{Path(upload.name).suffix.lower()}")
                     dest.write_bytes(upload.getvalue())
@@ -264,7 +282,7 @@ with tab_visuals:
                     status = c1.empty()
                     try:
                         pipeline().generate_clip(i, use_mock, runway_mode,
-                                                 on_status=lambda s, p: status.caption(f"Runway: {s}"))
+                                                 on_status=lambda s, p: status.caption(f"Status: {s}"))
                         st.rerun()
                     except Exception as exc:  # noqa: BLE001 - show any failure to the user
                         c1.error(str(exc))
@@ -525,15 +543,16 @@ with tab_batch:
             problems.append(f"Please use at most {MAX_TOPICS} topics (you have {len(topics)}).")
         if b_source == "claude" and not settings.anthropic_api_key:
             problems.append("ANTHROPIC_API_KEY is not set — add it, or choose the demo script.")
-        if not use_mock and not settings.runway_api_key:
-            problems.append("RUNWAYML_API_SECRET is not set — add it, or switch on mock mode in the sidebar.")
+        if needs_runway_key:
+            problems.append("RUNWAYML_API_SECRET is not set — add it, or choose 🎨 Animated text / mock mode in the sidebar.")
         for p in problems:
             st.warning(p)
 
         clips = estimate_runway_clips(len(topics), options)
         st.markdown(f"**{len(topics)} video(s)** · about **{len(topics) * b_seconds // 60} min "
                     f"{len(topics) * b_seconds % 60} s** of video · "
-                    + (f"**~{clips} Runway clips** (paid credits)" if clips else "mock clips (no Runway credits)"))
+                    + (f"**~{clips} Runway clips** (paid credits)" if clips
+                       else "animated text clips (free)" if animated else "mock clips (no Runway credits)"))
         confirmed = True
         if clips:
             confirmed = st.checkbox(f"I understand this uses about {clips} Runway generations", key="batch_ok")
