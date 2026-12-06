@@ -18,8 +18,9 @@ import streamlit as st  # noqa: E402
 
 from config import ASPECT_PRESETS, DEFAULT_ASPECT, TTS_PROVIDERS, VOICE_GENDERS, Settings  # noqa: E402
 from core.models import Scene, ScriptRequest, VideoProject  # noqa: E402
-from core.pipeline import Pipeline  # noqa: E402
+from core.pipeline import Pipeline, parse_voice_signature, voice_signature  # noqa: E402
 from core.project_store import ProjectStore  # noqa: E402
+from services.video_editor import LOGO_EXTENSIONS, LOGO_POSITIONS  # noqa: E402
 from services.script_generator import TONES, ScriptGenerationError, demo_project, generate_script  # noqa: E402
 from utils.ffmpeg_utils import ffmpeg_available  # noqa: E402
 from utils.logging_setup import setup_logging  # noqa: E402
@@ -33,6 +34,12 @@ store = ProjectStore(settings.output_dir)
 TTS_LABELS = {"gtts": "gTTS (free)", "google_cloud": "Google Cloud TTS",
               "azure": "Azure Speech", "silent": "Silent placeholder (offline test)"}
 GENDER_LABELS = {"female": "👩 Female (സ്ത്രീ)", "male": "👨 Male (പുരുഷൻ)"}
+SPEED_STEPS = [0.75, 0.85, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5]
+
+
+def speed_label(speed: float) -> str:
+    note = "normal" if speed == 1.0 else ("slower" if speed < 1.0 else "faster")
+    return f"{speed:g}× ({note})"
 
 
 def voice_name(engine: str, gender: str) -> str:
@@ -236,8 +243,12 @@ with tab_voice:
                           index=VOICE_GENDERS.index(project.voice_gender)
                           if project.voice_gender in VOICE_GENDERS else 0,
                           key=f"gender_{project.project_id}")
-        if gender != project.voice_gender:
-            project.voice_gender = gender
+        current_speed = min(SPEED_STEPS, key=lambda v: abs(v - float(project.voice_speed)))
+        speed = st.select_slider("Speaking speed", SPEED_STEPS, value=current_speed,
+                                 format_func=speed_label, key=f"speed_{project.project_id}",
+                                 help="Slower is easier to follow; faster fits more words in a short video.")
+        if gender != project.voice_gender or speed != project.voice_speed:
+            project.voice_gender, project.voice_speed = gender, speed
             store.save(project)
         st.caption(f"Engine: **{TTS_LABELS[tts_name]}** · voice: `{voice_name(tts_name, gender)}`. "
                    "Scene length follows the narration length.")
@@ -245,15 +256,17 @@ with tab_voice:
             st.info("gTTS has only one Malayalam voice (female). **Male** lowers its pitch, which "
                     "sounds less natural. For a real male voice, choose **Azure Speech** "
                     "(ml-IN-MidhunNeural) or **Google Cloud TTS** (ml-IN-Wavenet-B) in the sidebar.")
-        if project.voice_used and project.voice_used != f"{tts_name}:{gender}":
-            used_engine, _, used_gender = project.voice_used.partition(":")
+        if project.voice_used and (parse_voice_signature(project.voice_used)
+                                   != parse_voice_signature(voice_signature(tts_name, gender, speed))):
+            used_engine, used_gender, used_speed = parse_voice_signature(project.voice_used)
             st.warning(f"The current voice-over was made with {TTS_LABELS.get(used_engine, used_engine)} · "
-                       f"{GENDER_LABELS.get(used_gender, used_gender)}. Generate again to use the new voice.")
+                       f"{GENDER_LABELS.get(used_gender, used_gender)} · {speed_label(used_speed)}. "
+                       "Generate again to use the new settings.")
         c1, c2 = st.columns([1, 2])
         if c1.button("▶ Preview voice"):
             try:
                 with st.spinner("Making a short sample…"):
-                    st.session_state["preview_audio"] = str(pipeline().preview_voice(tts_name, gender))
+                    st.session_state["preview_audio"] = str(pipeline().preview_voice(tts_name, gender, speed=speed))
             except Exception as exc:  # noqa: BLE001
                 st.error(str(exc))
         preview = st.session_state.get("preview_audio")
@@ -261,7 +274,7 @@ with tab_voice:
             c2.audio(preview)
         if st.button("🎙 Generate voice-over for all scenes", type="primary"):
             try:
-                pipeline().generate_voice(tts_name, progress_ui(), gender=gender)
+                pipeline().generate_voice(tts_name, progress_ui(), gender=gender, speed=speed)
                 st.rerun()
             except Exception as exc:  # noqa: BLE001
                 st.error(str(exc))
@@ -308,6 +321,44 @@ with tab_render:
             project.background_music_path = str(dest)
         project.music_volume = st.slider("Music volume", 0.0, 0.6, float(project.music_volume), 0.05,
                                          help="Music is automatically lowered while the narration plays.")
+
+        with st.expander("🏷 Logo / watermark", expanded=bool(project.logo_path)):
+            st.caption("A transparent PNG looks best. The logo appears on every frame, "
+                       "under the subtitles.")
+            upload_key = f"logo_up_{project.project_id}_{st.session_state.get('logo_resets', 0)}"
+            logo_file = st.file_uploader("Logo image", type=list(LOGO_EXTENSIONS), key=upload_key)
+            if logo_file is not None:
+                dest = store.path(project, "uploads", "logo" + Path(logo_file.name).suffix.lower())
+                dest.write_bytes(logo_file.getvalue())
+                project.logo_path = str(dest)
+            if project.logo_path and Path(project.logo_path).exists():
+                c1, c2, c3 = st.columns(3)
+                project.logo_position = c1.selectbox(
+                    "Position", LOGO_POSITIONS, index=LOGO_POSITIONS.index(project.logo_position)
+                    if project.logo_position in LOGO_POSITIONS else 0,
+                    format_func=lambda p: p.replace("-", " ").title())
+                project.logo_size = c2.slider("Size (% of width)", 5, 35, round(project.logo_size * 100)) / 100
+                project.logo_opacity = c3.slider("Opacity (%)", 10, 100, round(project.logo_opacity * 100)) / 100
+                if project.aspect == "9:16" and project.logo_position.startswith("bottom"):
+                    st.info("On Reels/Shorts the bottom corners are often covered by the app's buttons "
+                            "and captions. A top corner is safer.")
+                b1, b2 = st.columns(2)
+                if b1.button("👁 Preview logo"):
+                    store.save(project)
+                    try:
+                        st.session_state["logo_preview"] = str(pipeline().preview_logo())
+                    except Exception as exc:  # noqa: BLE001
+                        st.error(str(exc))
+                if b2.button("🗑 Remove logo"):
+                    project.logo_path = None
+                    st.session_state["logo_resets"] = st.session_state.get("logo_resets", 0) + 1
+                    st.session_state.pop("logo_preview", None)
+                    store.save(project)
+                    st.rerun()
+                preview = st.session_state.get("logo_preview")
+                if preview and Path(preview).exists():
+                    st.image(preview, width=280 if project.aspect == "9:16" else 480)
+            store.save(project)
         if st.button("🎬 Render final video", type="primary"):
             try:
                 pipeline().render(burn_subtitles=burn, progress=progress_ui())

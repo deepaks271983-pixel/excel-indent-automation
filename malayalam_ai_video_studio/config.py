@@ -74,6 +74,7 @@ class Settings:
     tts_provider: str = field(default_factory=lambda: _env("TTS_PROVIDER", DEFAULT_TTS_PROVIDER))
     gtts_tld: str = field(default_factory=lambda: _env("GTTS_TLD", "co.in"))
     voice_gender: str = field(default_factory=lambda: _env("VOICE_GENDER", DEFAULT_VOICE_GENDER))
+    voice_speed: float = field(default_factory=lambda: float(_env("VOICE_SPEED", "1.0")))  # 1.0 = normal
     # Voice names per gender; override if your account offers others.
     google_voice_female: str = field(default_factory=lambda: _env("GOOGLE_TTS_VOICE_FEMALE", "ml-IN-Wavenet-A"))
     google_voice_male: str = field(default_factory=lambda: _env("GOOGLE_TTS_VOICE_MALE", "ml-IN-Wavenet-B"))
