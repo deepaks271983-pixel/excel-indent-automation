@@ -70,7 +70,8 @@ class VideoProject:
     background_music_path: str | None = None
     music_volume: float = 0.15
     voice_gender: str = "female"
-    voice_used: str | None = None  # "<engine>:<gender>" of the current voice-over
+    voice_speed: float = 1.0       # 1.0 = normal, 0.75 = slower, 1.25 = faster
+    voice_used: str | None = None  # "<engine>:<gender>:<speed>" of the current voice-over
 
     @property
     def total_duration(self) -> float:

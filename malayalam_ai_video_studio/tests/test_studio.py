@@ -247,6 +247,85 @@ class MaleGTTSVoiceTests(unittest.TestCase):
             self.assertAlmostEqual(_dominant_frequency(out), 300, delta=5)
 
 
+class SpeakingSpeedTests(unittest.TestCase):
+    def test_speed_passed_to_each_engine(self):
+        from services.tts_engine import get_tts_provider
+
+        settings = Settings()
+        self.assertEqual(get_tts_provider("google_cloud", settings, "female", 1.2).speaking_rate, 1.2)
+        self.assertEqual(get_tts_provider("gtts", settings, "male", 0.85).speed, 0.85)
+        self.assertEqual(get_tts_provider("silent", settings, "female", 1.5).speed, 1.5)
+        with mock.patch.dict("os.environ", {"AZURE_SPEECH_KEY": "test-key"}):
+            self.assertEqual(get_tts_provider("azure", settings, "male", 0.75).speed, 0.75)
+
+    def test_out_of_range_speed_rejected(self):
+        from services.tts_engine import TTSError, get_tts_provider
+
+        for bad in (0.2, 3.0):
+            with self.assertRaises(TTSError):
+                get_tts_provider("gtts", Settings(), "female", bad)
+
+    def test_azure_ssml_rate_and_escaping(self):
+        from services.tts_engine import AzureTTSProvider
+
+        fast = AzureTTSProvider("k", "centralindia", "ml-IN-MidhunNeural", speed=1.1)
+        slow = AzureTTSProvider("k", "centralindia", "ml-IN-MidhunNeural", speed=0.75)
+        self.assertIn('<prosody rate="+10%">', fast.ssml("ചായ & കാപ്പി"))
+        self.assertIn("ചായ &amp; കാപ്പി", fast.ssml("ചായ & കാപ്പി"))
+        self.assertIn('<prosody rate="-25%">', slow.ssml("x"))
+        self.assertIn('<voice name="ml-IN-MidhunNeural">', fast.ssml("x"))
+
+    def test_voice_signature_round_trip_and_old_format(self):
+        from core.pipeline import parse_voice_signature, voice_signature
+
+        self.assertEqual(parse_voice_signature(voice_signature("gtts", "male", 1.2)), ("gtts", "male", 1.2))
+        self.assertEqual(parse_voice_signature("azure:female"), ("azure", "female", 1.0))
+
+    def test_old_project_json_defaults_to_normal_speed(self):
+        data = demo_project("", "9:16").to_dict()
+        data.pop("voice_speed")
+        self.assertEqual(VideoProject.from_dict(data).voice_speed, 1.0)
+
+
+@unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
+class SpeedAudioTests(unittest.TestCase):
+    def test_faster_speech_keeps_pitch(self):
+        from services.tts_engine import adjust_voice
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _sine_mp3(Path(tmp) / "in.mp3", 400, seconds=3.0)
+            out = adjust_voice(src, Path(tmp) / "out.mp3", speed=1.25)
+            self.assertAlmostEqual(probe_duration(out), probe_duration(src) / 1.25, delta=0.1)
+            self.assertAlmostEqual(_dominant_frequency(out), 400, delta=10)
+
+    def test_male_and_slower_together(self):
+        from services.tts_engine import adjust_voice
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = _sine_mp3(Path(tmp) / "in.mp3", 400, seconds=3.0)
+            out = adjust_voice(src, Path(tmp) / "out.mp3", pitch=0.8, speed=0.85)
+            self.assertAlmostEqual(probe_duration(out), probe_duration(src) / 0.85, delta=0.1)
+            self.assertAlmostEqual(_dominant_frequency(out), 320, delta=10)
+
+    def test_gtts_speed_without_male(self):
+        from services.tts_engine import GTTSProvider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(GTTSProvider, "_save", side_effect=lambda text, p: _sine_mp3(p, 300, 3.0)):
+                out = GTTSProvider(gender="female", speed=1.5).synthesize("x", Path(tmp) / "scene.mp3")
+            self.assertAlmostEqual(probe_duration(out), 2.0, delta=0.1)
+            self.assertAlmostEqual(_dominant_frequency(out), 300, delta=10)
+
+    def test_silent_placeholder_shortens_with_speed(self):
+        from services.tts_engine import SilentTTSProvider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            text = "മഴ പെയ്യുമ്പോൾ കേരളം ഒരു പച്ചപ്പരവതാനി പോലെ തിളങ്ങുന്നു."
+            normal = probe_duration(SilentTTSProvider(1.0).synthesize(text, Path(tmp) / "a.wav"))
+            fast = probe_duration(SilentTTSProvider(1.25).synthesize(text, Path(tmp) / "b.wav"))
+            self.assertAlmostEqual(fast, normal / 1.25, delta=0.05)
+
+
 @unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
 class EndToEndMockTests(unittest.TestCase):
     def test_full_pipeline_offline(self):
@@ -259,9 +338,10 @@ class EndToEndMockTests(unittest.TestCase):
             project.scenes = project.scenes[:2]
             pipe = Pipeline(project, settings, store)
             self.assertEqual(pipe.generate_all_clips(use_mock=True), [])
-            pipe.generate_voice(provider=SilentTTSProvider(), gender="male")
-            self.assertEqual(store.load(project.project_id).voice_gender, "male")
-            self.assertEqual(project.voice_used, "silent:male")
+            pipe.generate_voice(provider=SilentTTSProvider(1.1), gender="male", speed=1.1)
+            saved = store.load(project.project_id)
+            self.assertEqual((saved.voice_gender, saved.voice_speed), ("male", 1.1))
+            self.assertEqual(project.voice_used, "silent:male:1.10")
             pipe.generate_subtitles()
             out = pipe.render(burn_subtitles=True)
             self.assertTrue(out.exists())

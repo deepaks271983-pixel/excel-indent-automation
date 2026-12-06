@@ -4,7 +4,7 @@ A Streamlit app that turns a topic into a finished **Malayalam short video**:
 
 1. **Script:** Claude writes a Malayalam script, split into scenes (narration + English visual prompt).
 2. **Visuals:** Runway generates one AI video clip per scene.
-3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice.
+3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice and **speaking speed**.
 4. **Subtitles:** Malayalam `.srt` + styled `.ass`, timed to the voice-over.
 5. **Edit:** FFmpeg fits each clip to its narration, joins the scenes, mixes in background music (lowered automatically under the voice), burns in the subtitles and exports an MP4.
 
@@ -128,7 +128,7 @@ gTTS is free and needs no key, but it does need internet access to Google.
 - **Mock mode** makes placeholder clips with FFmpeg, or a slow zoom over your uploaded image. It costs no credits.
 
 ### Voice-over
-Pick **👩 Female** or **👨 Male** in the *Voice-over* tab. The choice is saved with the project, and **▶ Preview voice** plays a short sample before you generate every scene.
+Pick **👩 Female** or **👨 Male** and a **speaking speed** in the *Voice-over* tab. Both are saved with the project, and **▶ Preview voice** plays a short sample before you generate every scene.
 
 | Engine | Female | Male |
 |---|---|---|
@@ -138,7 +138,8 @@ Pick **👩 Female** or **👨 Male** in the *Voice-over* tab. The choice is sav
 
 - gTTS has just one Malayalam voice, which is female. Its "male" option keeps the speed but sounds less natural than a real male voice, so use Azure or Google Cloud when the voice matters. Set `GTTS_MALE_PITCH` (default `0.80`; lower means deeper) to adjust it.
 - Google Cloud and Azure are ready to use: install their package from `requirements.txt` and set the key. Voice names can be overridden with `GOOGLE_TTS_VOICE_FEMALE`/`_MALE` and `AZURE_TTS_VOICE_FEMALE`/`_MALE`.
-- If you change the voice after generating, the tab warns you that the existing voice-over used the old voice.
+- **Speaking speed:** 0.75× to 1.5× (1.0× is normal). Azure uses SSML `prosody rate`, Google Cloud uses `speaking_rate`, and gTTS is sped up or slowed down with FFmpeg `atempo`, which keeps the pitch. Scene lengths and subtitle timings follow the new audio length automatically.
+- If you change the voice or speed after generating, the tab warns you that the existing voice-over used the old settings.
 - Each scene lasts as long as its narration plus a short pause, so the visuals always match the voice.
 
 ### Subtitles

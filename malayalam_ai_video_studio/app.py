@@ -18,7 +18,7 @@ import streamlit as st  # noqa: E402
 
 from config import ASPECT_PRESETS, DEFAULT_ASPECT, TTS_PROVIDERS, VOICE_GENDERS, Settings  # noqa: E402
 from core.models import Scene, ScriptRequest, VideoProject  # noqa: E402
-from core.pipeline import Pipeline  # noqa: E402
+from core.pipeline import Pipeline, parse_voice_signature, voice_signature  # noqa: E402
 from core.project_store import ProjectStore  # noqa: E402
 from services.script_generator import TONES, ScriptGenerationError, demo_project, generate_script  # noqa: E402
 from utils.ffmpeg_utils import ffmpeg_available  # noqa: E402
@@ -33,6 +33,12 @@ store = ProjectStore(settings.output_dir)
 TTS_LABELS = {"gtts": "gTTS (free)", "google_cloud": "Google Cloud TTS",
               "azure": "Azure Speech", "silent": "Silent placeholder (offline test)"}
 GENDER_LABELS = {"female": "👩 Female (സ്ത്രീ)", "male": "👨 Male (പുരുഷൻ)"}
+SPEED_STEPS = [0.75, 0.85, 0.9, 1.0, 1.1, 1.2, 1.3, 1.5]
+
+
+def speed_label(speed: float) -> str:
+    note = "normal" if speed == 1.0 else ("slower" if speed < 1.0 else "faster")
+    return f"{speed:g}× ({note})"
 
 
 def voice_name(engine: str, gender: str) -> str:
@@ -236,8 +242,12 @@ with tab_voice:
                           index=VOICE_GENDERS.index(project.voice_gender)
                           if project.voice_gender in VOICE_GENDERS else 0,
                           key=f"gender_{project.project_id}")
-        if gender != project.voice_gender:
-            project.voice_gender = gender
+        current_speed = min(SPEED_STEPS, key=lambda v: abs(v - float(project.voice_speed)))
+        speed = st.select_slider("Speaking speed", SPEED_STEPS, value=current_speed,
+                                 format_func=speed_label, key=f"speed_{project.project_id}",
+                                 help="Slower is easier to follow; faster fits more words in a short video.")
+        if gender != project.voice_gender or speed != project.voice_speed:
+            project.voice_gender, project.voice_speed = gender, speed
             store.save(project)
         st.caption(f"Engine: **{TTS_LABELS[tts_name]}** · voice: `{voice_name(tts_name, gender)}`. "
                    "Scene length follows the narration length.")
@@ -245,15 +255,17 @@ with tab_voice:
             st.info("gTTS has only one Malayalam voice (female). **Male** lowers its pitch, which "
                     "sounds less natural. For a real male voice, choose **Azure Speech** "
                     "(ml-IN-MidhunNeural) or **Google Cloud TTS** (ml-IN-Wavenet-B) in the sidebar.")
-        if project.voice_used and project.voice_used != f"{tts_name}:{gender}":
-            used_engine, _, used_gender = project.voice_used.partition(":")
+        if project.voice_used and (parse_voice_signature(project.voice_used)
+                                   != parse_voice_signature(voice_signature(tts_name, gender, speed))):
+            used_engine, used_gender, used_speed = parse_voice_signature(project.voice_used)
             st.warning(f"The current voice-over was made with {TTS_LABELS.get(used_engine, used_engine)} · "
-                       f"{GENDER_LABELS.get(used_gender, used_gender)}. Generate again to use the new voice.")
+                       f"{GENDER_LABELS.get(used_gender, used_gender)} · {speed_label(used_speed)}. "
+                       "Generate again to use the new settings.")
         c1, c2 = st.columns([1, 2])
         if c1.button("▶ Preview voice"):
             try:
                 with st.spinner("Making a short sample…"):
-                    st.session_state["preview_audio"] = str(pipeline().preview_voice(tts_name, gender))
+                    st.session_state["preview_audio"] = str(pipeline().preview_voice(tts_name, gender, speed=speed))
             except Exception as exc:  # noqa: BLE001
                 st.error(str(exc))
         preview = st.session_state.get("preview_audio")
@@ -261,7 +273,7 @@ with tab_voice:
             c2.audio(preview)
         if st.button("🎙 Generate voice-over for all scenes", type="primary"):
             try:
-                pipeline().generate_voice(tts_name, progress_ui(), gender=gender)
+                pipeline().generate_voice(tts_name, progress_ui(), gender=gender, speed=speed)
                 st.rerun()
             except Exception as exc:  # noqa: BLE001
                 st.error(str(exc))

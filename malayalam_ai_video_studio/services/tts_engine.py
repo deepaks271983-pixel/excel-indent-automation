@@ -6,7 +6,9 @@
 * ``azure``         – Azure Speech: female ``ml-IN-SobhanaNeural``, male ``ml-IN-MidhunNeural``
 * ``silent``        – offline placeholder: silence of the estimated speech length
 
-Every provider takes a voice gender: ``"female"`` or ``"male"``.
+Every provider takes a voice gender (``"female"`` / ``"male"``) and a speaking
+speed (1.0 = normal; MIN_SPEED-MAX_SPEED). Azure and Google change speed natively;
+gTTS speed is changed afterwards with FFmpeg ``atempo``, which keeps the pitch.
 """
 
 from __future__ import annotations
@@ -14,12 +16,22 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 from config import Settings
 from utils.ffmpeg_utils import run_ffmpeg
 from utils.malayalam_text import estimate_speech_seconds, normalize
 
 log = logging.getLogger(__name__)
+
+MIN_SPEED, MAX_SPEED = 0.5, 2.0
+
+
+def check_speed(speed: float) -> float:
+    speed = float(speed)
+    if not MIN_SPEED <= speed <= MAX_SPEED:
+        raise TTSError(f"Speaking speed must be between {MIN_SPEED} and {MAX_SPEED} (got {speed}).")
+    return speed
 
 
 class TTSError(RuntimeError):
@@ -35,25 +47,44 @@ class TTSProvider(ABC):
         """Write speech for ``text`` to ``out_path`` and return the path."""
 
 
-def lower_pitch(src: Path, dst: Path, factor: float = 0.80) -> Path:
-    """Lower the pitch by ``factor`` (<1) while keeping the original speed.
+def adjust_voice(src: Path, dst: Path, pitch: float = 1.0, speed: float = 1.0) -> Path:
+    """Change pitch and/or speed in one FFmpeg pass.
 
-    Resampling slows and deepens the audio; ``atempo`` then restores the speed.
+    ``pitch`` < 1 deepens the voice; ``speed`` > 1 talks faster. Resampling
+    with ``asetrate`` changes pitch *and* speed together, so ``atempo`` then
+    sets the speed to exactly ``speed`` without touching the pitch.
     """
+    if not 0.5 <= pitch <= 1.0:
+        raise TTSError("Pitch factor must be between 0.5 and 1.0.")
+    speed = check_speed(speed)
+    filters = []
+    if pitch != 1.0:
+        rate = 24000  # resample first so asetrate works from a known rate
+        filters += [f"aresample={rate}", f"asetrate={rate * pitch:.0f}", "aresample=44100"]
+    tempo = speed / pitch
+    if abs(tempo - 1.0) > 1e-3:
+        filters.append(f"atempo={tempo:.4f}")
+    if filters:
+        run_ffmpeg(["-i", str(src), "-af", ",".join(filters), "-ac", "1", "-b:a", "128k", str(dst)])
+    else:
+        run_ffmpeg(["-i", str(src), "-c", "copy", str(dst)])
+    return dst
+
+
+def lower_pitch(src: Path, dst: Path, factor: float = 0.80) -> Path:
+    """Lower the pitch by ``factor`` (<1) while keeping the original speed."""
     if not 0.5 <= factor < 1.0:
         raise TTSError("Pitch factor must be between 0.5 and 1.0.")
-    rate = 24000  # gTTS output sample rate
-    af = f"aresample={rate},asetrate={rate * factor:.0f},aresample=44100,atempo={1 / factor:.4f}"
-    run_ffmpeg(["-i", str(src), "-af", af, "-ac", "1", "-b:a", "128k", str(dst)])
-    return dst
+    return adjust_voice(src, dst, pitch=factor)
 
 
 class GTTSProvider(TTSProvider):
     name = "gtts"
 
     def __init__(self, tld: str = "co.in", slow: bool = False, gender: str = "female",
-                 male_pitch: float = 0.80):
+                 male_pitch: float = 0.80, speed: float = 1.0):
         self.tld, self.slow, self.gender, self.male_pitch = tld, slow, gender, male_pitch
+        self.speed = check_speed(speed)
 
     def _save(self, text: str, out_path: Path) -> Path:
         try:
@@ -68,12 +99,13 @@ class GTTSProvider(TTSProvider):
         return out_path
 
     def synthesize(self, text: str, out_path: Path) -> Path:
-        if self.gender != "male":
+        pitch = self.male_pitch if self.gender == "male" else 1.0
+        if pitch == 1.0 and self.speed == 1.0:
             return self._save(text, out_path)
         raw = out_path.with_name(out_path.stem + "_raw.mp3")
         try:
             self._save(text, raw)
-            return lower_pitch(raw, out_path, self.male_pitch)
+            return adjust_voice(raw, out_path, pitch=pitch, speed=self.speed)
         finally:
             raw.unlink(missing_ok=True)
 
@@ -82,7 +114,7 @@ class GoogleCloudTTSProvider(TTSProvider):
     name = "google_cloud"
 
     def __init__(self, voice: str = "ml-IN-Wavenet-A", speaking_rate: float = 1.0):
-        self.voice, self.speaking_rate = voice, speaking_rate
+        self.voice, self.speaking_rate = voice, check_speed(speaking_rate)
 
     def synthesize(self, text: str, out_path: Path) -> Path:
         try:
@@ -104,10 +136,19 @@ class AzureTTSProvider(TTSProvider):
     name = "azure"
     extension = ".wav"
 
-    def __init__(self, key: str | None, region: str, voice: str = "ml-IN-SobhanaNeural"):
+    def __init__(self, key: str | None, region: str, voice: str = "ml-IN-SobhanaNeural",
+                 speed: float = 1.0):
         if not key:
             raise TTSError("AZURE_SPEECH_KEY is not set.")
         self.key, self.region, self.voice = key, region, voice
+        self.speed = check_speed(speed)
+
+    def ssml(self, text: str) -> str:
+        """SSML with the voice and a relative speaking rate, e.g. ``+10%``."""
+        rate = f"{round((self.speed - 1) * 100):+d}%"
+        return (f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="ml-IN">'
+                f'<voice name="{xml_escape(self.voice)}"><prosody rate="{rate}">'
+                f"{xml_escape(normalize(text))}</prosody></voice></speak>")
 
     def synthesize(self, text: str, out_path: Path) -> Path:
         try:
@@ -117,8 +158,8 @@ class AzureTTSProvider(TTSProvider):
         config = speechsdk.SpeechConfig(subscription=self.key, region=self.region)
         config.speech_synthesis_voice_name = self.voice
         audio = speechsdk.audio.AudioOutputConfig(filename=str(out_path))
-        result = speechsdk.SpeechSynthesizer(speech_config=config, audio_config=audio).speak_text_async(
-            normalize(text)).get()
+        result = speechsdk.SpeechSynthesizer(speech_config=config, audio_config=audio).speak_ssml_async(
+            self.ssml(text)).get()
         if result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
             raise TTSError(f"Azure TTS failed: {result.reason}")
         return out_path
@@ -130,23 +171,29 @@ class SilentTTSProvider(TTSProvider):
     name = "silent"
     extension = ".wav"
 
+    def __init__(self, speed: float = 1.0):
+        self.speed = check_speed(speed)
+
     def synthesize(self, text: str, out_path: Path) -> Path:
-        seconds = estimate_speech_seconds(text)
+        seconds = estimate_speech_seconds(text) / self.speed
         run_ffmpeg(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", f"{seconds:.2f}", str(out_path)])
         return out_path
 
 
-def get_tts_provider(name: str, settings: Settings, gender: str | None = None) -> TTSProvider:
+def get_tts_provider(name: str, settings: Settings, gender: str | None = None,
+                     speed: float | None = None) -> TTSProvider:
     gender = gender or settings.voice_gender
     if gender not in ("female", "male"):
         raise TTSError(f"Unknown voice gender: {gender}")
+    speed = check_speed(settings.voice_speed if speed is None else speed)
     if name == "gtts":
-        return GTTSProvider(tld=settings.gtts_tld, gender=gender, male_pitch=settings.gtts_male_pitch)
+        return GTTSProvider(tld=settings.gtts_tld, gender=gender, male_pitch=settings.gtts_male_pitch,
+                            speed=speed)
     if name == "google_cloud":
-        return GoogleCloudTTSProvider(voice=settings.google_voice(gender))
+        return GoogleCloudTTSProvider(voice=settings.google_voice(gender), speaking_rate=speed)
     if name == "azure":
         return AzureTTSProvider(settings.azure_speech_key, settings.azure_speech_region,
-                                settings.azure_voice(gender))
+                                settings.azure_voice(gender), speed=speed)
     if name == "silent":
-        return SilentTTSProvider()
+        return SilentTTSProvider(speed=speed)
     raise TTSError(f"Unknown TTS provider: {name}")

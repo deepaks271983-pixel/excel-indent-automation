@@ -27,6 +27,20 @@ def _noop(msg: str, frac: float) -> None:
     pass
 
 
+def voice_signature(engine: str, gender: str, speed: float) -> str:
+    """Identifies the voice settings an existing voice-over was made with."""
+    return f"{engine}:{gender}:{float(speed):.2f}"
+
+
+def parse_voice_signature(signature: str) -> tuple[str, str, float]:
+    """Inverse of voice_signature; older projects stored only "<engine>:<gender>"."""
+    parts = signature.split(":")
+    engine = parts[0]
+    gender = parts[1] if len(parts) > 1 else "female"
+    speed = float(parts[2]) if len(parts) > 2 else 1.0
+    return engine, gender, speed
+
+
 class Pipeline:
     def __init__(self, project: VideoProject, settings: Settings, store: ProjectStore):
         self.project = project
@@ -81,11 +95,14 @@ class Pipeline:
 
     # ---------- voice ----------
     def generate_voice(self, provider_name: str | None = None, progress: Progress = _noop,
-                       provider: TTSProvider | None = None, gender: str | None = None) -> None:
+                       provider: TTSProvider | None = None, gender: str | None = None,
+                       speed: float | None = None) -> None:
         if gender:
             self.project.voice_gender = gender
+        if speed is not None:
+            self.project.voice_speed = float(speed)
         tts = provider or get_tts_provider(provider_name or self.settings.tts_provider, self.settings,
-                                           self.project.voice_gender)
+                                           self.project.voice_gender, self.project.voice_speed)
         n = len(self.project.scenes)
         for i, scene in enumerate(self.project.scenes):
             progress(f"Voice-over {i + 1}/{n}", i / n)
@@ -93,14 +110,16 @@ class Pipeline:
             tts.synthesize(scene.narration, out)
             scene.audio_path = str(out)
             scene.audio_duration = round(probe_duration(out), 3)
-        self.project.voice_used = f"{tts.name}:{self.project.voice_gender}"
+        self.project.voice_used = voice_signature(tts.name, self.project.voice_gender, self.project.voice_speed)
         self.save()
         progress("Voice-over done", 1.0)
 
-    def preview_voice(self, provider_name: str, gender: str, text: str | None = None) -> Path:
+    def preview_voice(self, provider_name: str, gender: str, text: str | None = None,
+                      speed: float = 1.0) -> Path:
         """Short sample of the chosen voice (not used in the video)."""
-        tts = get_tts_provider(provider_name, self.settings, gender)
-        out = self.store.path(self.project, "audio", f"preview_{provider_name}_{gender}{tts.extension}")
+        tts = get_tts_provider(provider_name, self.settings, gender, speed)
+        out = self.store.path(self.project, "audio",
+                              f"preview_{provider_name}_{gender}_{speed:.2f}{tts.extension}")
         sample = text or (self.project.scenes[0].narration if self.project.scenes else "നമസ്കാരം, കേരളം.")
         return tts.synthesize(sample, out)
 
