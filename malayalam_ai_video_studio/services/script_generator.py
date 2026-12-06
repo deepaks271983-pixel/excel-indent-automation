@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from pydantic import BaseModel, Field
 
 from config import Settings
 from core.models import Scene, ScriptRequest, VideoProject
-from utils.malayalam_text import is_malayalam, normalize
+from utils.malayalam_text import estimate_speech_seconds, is_malayalam, normalize, split_sentences
 
 log = logging.getLogger(__name__)
 
@@ -85,33 +86,33 @@ def script_to_project(script: GeneratedScript, req: ScriptRequest, aspect: str) 
     )
 
 
-def generate_script(req: ScriptRequest, settings: Settings, client=None) -> VideoProject:
-    """Call Claude and return a new VideoProject with editable scenes."""
-    if not req.topic.strip():
-        raise ScriptGenerationError("Please enter a topic.")
-
-    if client is None:
-        api_key = settings.anthropic_api_key
-        if not api_key:
-            raise ScriptGenerationError(
-                "ANTHROPIC_API_KEY is not set. Add it to your environment or .streamlit/secrets.toml."
-            )
-        import anthropic
-
-        client = anthropic.Anthropic(api_key=api_key)
-
+def _make_client(settings: Settings):
+    api_key = settings.anthropic_api_key
+    if not api_key:
+        raise ScriptGenerationError(
+            "ANTHROPIC_API_KEY is not set. Add it to your environment or .streamlit/secrets.toml."
+        )
     import anthropic
 
+    return anthropic.Anthropic(api_key=api_key)
+
+
+def _call_claude(settings: Settings, client, system: str, user: str, output_format,
+                 refusal_hint: str, cutoff_hint: str):
+    """One structured-output request with friendly errors. Returns the response."""
+    import anthropic
+
+    client = client or _make_client(settings)
     try:
         # Server-side fallback: if the model declines, the API re-runs the request
         # on a fallback model inside the same call.
         response = client.beta.messages.parse(
             model=settings.claude_model,
             max_tokens=16000,
-            system=SYSTEM_PROMPT.format(aspect=settings.aspect),
-            messages=[{"role": "user", "content": _build_user_prompt(req)}],
+            system=system,
+            messages=[{"role": "user", "content": user}],
             output_config={"effort": settings.claude_effort},
-            output_format=GeneratedScript,
+            output_format=output_format,
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
         )
@@ -123,11 +124,23 @@ def generate_script(req: ScriptRequest, settings: Settings, client=None) -> Vide
         raise ScriptGenerationError(f"Claude API error ({exc.status_code}): {exc.message}") from exc
     except anthropic.APIConnectionError as exc:
         raise ScriptGenerationError("Could not reach the Claude API. Check your network.") from exc
-
     if response.stop_reason == "refusal":
-        raise ScriptGenerationError("Claude declined this topic. Try rephrasing it.")
+        raise ScriptGenerationError(refusal_hint)
     if response.stop_reason == "max_tokens":
-        raise ScriptGenerationError("The script was cut off. Try fewer scenes or a shorter length.")
+        raise ScriptGenerationError(cutoff_hint)
+    return response
+
+
+def generate_script(req: ScriptRequest, settings: Settings, client=None) -> VideoProject:
+    """Call Claude and return a new VideoProject with editable scenes."""
+    if not req.topic.strip():
+        raise ScriptGenerationError("Please enter a topic.")
+
+    response = _call_claude(
+        settings, client, SYSTEM_PROMPT.format(aspect=settings.aspect), _build_user_prompt(req),
+        GeneratedScript, refusal_hint="Claude declined this topic. Try rephrasing it.",
+        cutoff_hint="The script was cut off. Try fewer scenes or a shorter length.",
+    )
 
     script: GeneratedScript | None = response.parsed_output
     if script is None or not script.scenes:
@@ -160,4 +173,111 @@ def demo_project(topic: str, aspect: str) -> VideoProject:
         hashtags=["#Kerala", "#Monsoon", "#Malayalam", "#Mazha"],
         scenes=[Scene(index=i, narration=n, visual_prompt=v, duration_hint=5.0)
                 for i, (n, v) in enumerate(scenes)],
+    )
+
+
+# ---------------------------------------------------------------- own script
+SPLIT_MODES = {"paragraphs": "One scene per paragraph (blank line between scenes)",
+               "auto": "Split automatically (~5 seconds per scene)"}
+PLACEHOLDER_PROMPT = ("Cinematic establishing shot of a green Kerala landscape, soft natural light, "
+                      "slow camera movement")
+_SCENE_LABEL = re.compile(r"^\s*(?:scene|രംഗം|സീൻ)\s*\d+\s*[:.)\-–]\s*", re.IGNORECASE)
+
+
+class VisualPrompt(BaseModel):
+    scene_number: int = Field(description="1-based scene number, matching the input.")
+    visual_prompt: str = Field(description="English prompt for an AI video model for this scene.")
+
+
+class OwnScriptVisuals(BaseModel):
+    title: str = Field(description="Catchy title in Malayalam for the whole video.")
+    description: str = Field(description="Short post caption in Malayalam.")
+    hashtags: list[str] = Field(description="5-10 relevant hashtags without spaces.")
+    prompts: list[VisualPrompt]
+
+
+VISUALS_SYSTEM_PROMPT = """You are a video director preparing visuals for a Malayalam short video.
+You receive the narration, already split into numbered scenes. Do NOT rewrite or translate the
+narration. For each scene, write one English visual prompt for an AI text/image-to-video model:
+subject, setting, camera movement, lighting and mood in one or two sentences, matching what that
+scene says. Visual prompts must not ask for written text, logos, subtitles or real people's
+likenesses, and must suit a {aspect} frame. Also give a Malayalam title, a short Malayalam caption
+and hashtags for the whole video. Return exactly one prompt per scene, numbered like the input."""
+
+
+def split_script_into_scenes(text: str, mode: str = "paragraphs",
+                             target_seconds: float = 5.0, max_seconds: float = 10.0) -> list[str]:
+    """Split a pasted script into scene narrations.
+
+    "paragraphs": blank lines separate scenes (labels like "Scene 1:" are removed);
+    a script without blank lines falls back to "auto".
+    "auto": consecutive sentences are grouped until a scene reaches ~target_seconds.
+    """
+    text = normalize(text)
+    if not text:
+        return []
+    if mode == "paragraphs":
+        paragraphs = [_SCENE_LABEL.sub("", p).strip() for p in re.split(r"\n\s*\n", text)]
+        paragraphs = [" ".join(p.split()) for p in paragraphs if p]
+        if len(paragraphs) > 1:
+            return paragraphs
+    scenes, current = [], ""
+    for sentence in split_sentences(_SCENE_LABEL.sub("", text)):
+        sentence = _SCENE_LABEL.sub("", sentence)
+        candidate = f"{current} {sentence}".strip()
+        if current and estimate_speech_seconds(candidate) > max_seconds:
+            scenes.append(current)
+            current = sentence
+        else:
+            current = candidate
+        if estimate_speech_seconds(current) >= target_seconds:
+            scenes.append(current)
+            current = ""
+    if current:
+        scenes.append(current)
+    return scenes
+
+
+def project_from_own_script(text: str, settings: Settings, title: str = "", mode: str = "paragraphs",
+                            use_claude: bool = True, client=None) -> VideoProject:
+    """Build a project from the user's own narration. Claude only adds visual prompts,
+    title, caption and hashtags; the narration is kept exactly as written."""
+    narrations = split_script_into_scenes(text, mode)
+    if not narrations:
+        raise ScriptGenerationError("Please paste your script first.")
+    if len(narrations) > 40:
+        raise ScriptGenerationError(f"That makes {len(narrations)} scenes; please keep it to 40 or fewer.")
+
+    prompts = [PLACEHOLDER_PROMPT] * len(narrations)
+    description, hashtags, ai_title = "", [], ""
+    if use_claude:
+        numbered = "\n\n".join(f"Scene {i}: {n}" for i, n in enumerate(narrations, start=1))
+        response = _call_claude(
+            settings, client, VISUALS_SYSTEM_PROMPT.format(aspect=settings.aspect),
+            f"Video title (may be empty): {title}\n\n{numbered}", OwnScriptVisuals,
+            refusal_hint="Claude declined to write visuals for this script.",
+            cutoff_hint="The response was cut off. Try a shorter script.",
+        )
+        visuals: OwnScriptVisuals | None = response.parsed_output
+        if visuals is None:
+            raise ScriptGenerationError("Claude returned no usable visual prompts. Please try again.")
+        for item in visuals.prompts:
+            if 1 <= item.scene_number <= len(prompts) and item.visual_prompt.strip():
+                prompts[item.scene_number - 1] = item.visual_prompt.strip()
+        ai_title, description = normalize(visuals.title), normalize(visuals.description)
+        hashtags = [h if h.startswith("#") else f"#{h}" for h in visuals.hashtags]
+
+    scenes = [
+        Scene(index=i, narration=n, visual_prompt=p,
+              duration_hint=float(min(max(round(estimate_speech_seconds(n)), 3), 10)))
+        for i, (n, p) in enumerate(zip(narrations, prompts))
+    ]
+    first_words = " ".join(narrations[0].split()[:5])
+    return VideoProject(
+        title=normalize(title) or ai_title or first_words,
+        topic="(own script)",
+        aspect=settings.aspect,
+        description=description,
+        hashtags=hashtags,
+        scenes=scenes,
     )

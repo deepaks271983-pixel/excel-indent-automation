@@ -107,6 +107,75 @@ class ScriptGeneratorTests(unittest.TestCase):
             generate_script(ScriptRequest(topic="x"), Settings(), client=fake)
 
 
+class OwnScriptTests(unittest.TestCase):
+    SCRIPT = ("രംഗം 1: മഴ പെയ്യുമ്പോൾ കേരളം ഒരു പച്ചപ്പരവതാനി പോലെ തിളങ്ങുന്നു.\n\n"
+              "Scene 2 - തെങ്ങിൻതോപ്പുകളിലൂടെ കാറ്റ് വീശുന്നു.\n\n"
+              "ഒരു ചൂടുള്ള ചായ കുടിക്കാം.")
+
+    def test_paragraph_split_removes_labels(self):
+        from services.script_generator import split_script_into_scenes
+
+        self.assertEqual(split_script_into_scenes(self.SCRIPT), [
+            "മഴ പെയ്യുമ്പോൾ കേരളം ഒരു പച്ചപ്പരവതാനി പോലെ തിളങ്ങുന്നു.",
+            "തെങ്ങിൻതോപ്പുകളിലൂടെ കാറ്റ് വീശുന്നു.",
+            "ഒരു ചൂടുള്ള ചായ കുടിക്കാം.",
+        ])
+
+    def test_auto_split_groups_sentences_and_keeps_every_word(self):
+        from services.script_generator import split_script_into_scenes
+
+        text = " ".join(["മഴ പെയ്യുന്നു."] * 30)  # one long paragraph
+        scenes = split_script_into_scenes(text, "paragraphs")  # falls back to auto
+        self.assertGreater(len(scenes), 1)
+        self.assertEqual(" ".join(scenes).split(), text.split())
+        for scene in scenes:
+            self.assertLessEqual(mt.estimate_speech_seconds(scene), 10.5)
+
+    def test_without_claude_keeps_text_and_uses_placeholder(self):
+        from services.script_generator import PLACEHOLDER_PROMPT, project_from_own_script
+
+        project = project_from_own_script(self.SCRIPT, Settings(), use_claude=False)
+        self.assertEqual(len(project.scenes), 3)
+        self.assertTrue(all(s.visual_prompt == PLACEHOLDER_PROMPT for s in project.scenes))
+        self.assertEqual(project.title, "മഴ പെയ്യുമ്പോൾ കേരളം ഒരു പച്ചപ്പരവതാനി")
+        self.assertTrue(all(3 <= s.duration_hint <= 10 for s in project.scenes))
+
+    def test_with_claude_maps_prompts_by_scene_number(self):
+        from services.script_generator import (
+            PLACEHOLDER_PROMPT, OwnScriptVisuals, VisualPrompt, project_from_own_script,
+        )
+
+        visuals = OwnScriptVisuals(
+            title="മഴക്കാലം", description="വിവരണം", hashtags=["Kerala"],
+            prompts=[VisualPrompt(scene_number=2, visual_prompt="Palm trees in wind"),
+                     VisualPrompt(scene_number=1, visual_prompt="Rain over backwaters"),
+                     VisualPrompt(scene_number=9, visual_prompt="ignored")],
+        )
+        fake = mock.MagicMock()
+        fake.beta.messages.parse.return_value = SimpleNamespace(stop_reason="end_turn", parsed_output=visuals)
+        project = project_from_own_script(self.SCRIPT, Settings(), title="", client=fake)
+        self.assertEqual([s.visual_prompt for s in project.scenes],
+                         ["Rain over backwaters", "Palm trees in wind", PLACEHOLDER_PROMPT])
+        self.assertEqual(project.scenes[1].narration, "തെങ്ങിൻതോപ്പുകളിലൂടെ കാറ്റ് വീശുന്നു.")
+        self.assertEqual((project.title, project.hashtags), ("മഴക്കാലം", ["#Kerala"]))
+        sent = fake.beta.messages.parse.call_args.kwargs["messages"][0]["content"]
+        self.assertIn("Scene 3: ഒരു ചൂടുള്ള ചായ കുടിക്കാം.", sent)
+
+    def test_user_title_wins(self):
+        from services.script_generator import project_from_own_script
+
+        project = project_from_own_script(self.SCRIPT, Settings(), title="എന്റെ വീഡിയോ", use_claude=False)
+        self.assertEqual(project.title, "എന്റെ വീഡിയോ")
+
+    def test_empty_and_too_long_rejected(self):
+        from services.script_generator import ScriptGenerationError, project_from_own_script
+
+        with self.assertRaises(ScriptGenerationError):
+            project_from_own_script("   ", Settings(), use_claude=False)
+        with self.assertRaises(ScriptGenerationError):
+            project_from_own_script("\n\n".join(["ഒന്ന്."] * 41), Settings(), use_claude=False)
+
+
 class RunwayClientTests(unittest.TestCase):
     def _client(self, responses):
         session = mock.MagicMock()

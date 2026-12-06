@@ -21,8 +21,12 @@ from core.models import Scene, ScriptRequest, VideoProject  # noqa: E402
 from core.pipeline import Pipeline, parse_voice_signature, voice_signature  # noqa: E402
 from core.project_store import ProjectStore  # noqa: E402
 from services.video_editor import LOGO_EXTENSIONS, LOGO_POSITIONS  # noqa: E402
-from services.script_generator import TONES, ScriptGenerationError, demo_project, generate_script  # noqa: E402
+from services.script_generator import (  # noqa: E402
+    SPLIT_MODES, TONES, ScriptGenerationError, demo_project, generate_script, project_from_own_script,
+    split_script_into_scenes,
+)
 from utils.ffmpeg_utils import ffmpeg_available  # noqa: E402
+from utils.malayalam_text import estimate_speech_seconds  # noqa: E402
 from utils.logging_setup import setup_logging  # noqa: E402
 
 setup_logging()
@@ -131,31 +135,59 @@ tab_script, tab_visuals, tab_voice, tab_subs, tab_render = st.tabs(
 
 # ---------------------------------------------------------------- 1. script
 with tab_script:
-    st.subheader("Generate a Malayalam script")
-    with st.form("script_form"):
-        topic = st.text_input("Topic (Malayalam or English)", placeholder="ഉദാ: കേരളത്തിലെ മഴക്കാല യാത്രകൾ")
-        c1, c2, c3 = st.columns(3)
-        tone = c1.selectbox("Tone", TONES)
-        target = c2.slider("Length (seconds)", 15, 180, 45, step=5)
-        n_scenes = c3.slider("Scenes", 2, 15, 6)
-        audience = st.text_input("Audience", "general Malayali audience")
-        extra = st.text_area("Extra instructions (optional)", height=80)
-        c4, c5 = st.columns(2)
-        do_generate = c4.form_submit_button("✨ Generate with Claude", type="primary")
-        do_demo = c5.form_submit_button("Load demo script (offline)")
+    source = st.radio("Script", ["claude", "own"], horizontal=True,
+                      format_func={"claude": "✨ Generate with Claude", "own": "✍ Use my own script"}.get)
 
-    if do_generate:
-        req = ScriptRequest(topic=topic, tone=tone, audience=audience, target_seconds=target,
-                            num_scenes=n_scenes, extra_instructions=extra)
-        with st.spinner("Writing script with Claude…"):
-            try:
-                set_project(generate_script(req, settings))
-                st.rerun()
-            except ScriptGenerationError as exc:
-                st.error(str(exc))
-    if do_demo:
-        set_project(demo_project(topic, aspect))
-        st.rerun()
+    if source == "claude":
+        with st.form("script_form"):
+            topic = st.text_input("Topic (Malayalam or English)", placeholder="ഉദാ: കേരളത്തിലെ മഴക്കാല യാത്രകൾ")
+            c1, c2, c3 = st.columns(3)
+            tone = c1.selectbox("Tone", TONES)
+            target = c2.slider("Length (seconds)", 15, 180, 45, step=5)
+            n_scenes = c3.slider("Scenes", 2, 15, 6)
+            audience = st.text_input("Audience", "general Malayali audience")
+            extra = st.text_area("Extra instructions (optional)", height=80)
+            c4, c5 = st.columns(2)
+            do_generate = c4.form_submit_button("✨ Generate with Claude", type="primary")
+            do_demo = c5.form_submit_button("Load demo script (offline)")
+
+        if do_generate:
+            req = ScriptRequest(topic=topic, tone=tone, audience=audience, target_seconds=target,
+                                num_scenes=n_scenes, extra_instructions=extra)
+            with st.spinner("Writing script with Claude…"):
+                try:
+                    set_project(generate_script(req, settings))
+                    st.rerun()
+                except ScriptGenerationError as exc:
+                    st.error(str(exc))
+        if do_demo:
+            set_project(demo_project(topic, aspect))
+            st.rerun()
+    else:
+        st.caption("Paste your Malayalam narration. Your words are used exactly as written; "
+                   "Claude only adds the English visual prompts, a title and hashtags.")
+        own_title = st.text_input("Video title (optional)")
+        own_text = st.text_area(
+            "Your script", height=220, key="own_script_text",
+            placeholder="രംഗം 1: മഴ പെയ്യുമ്പോൾ കേരളം ഒരു പച്ചപ്പരവതാനി പോലെ തിളങ്ങുന്നു.\n\n"
+                        "രംഗം 2: തെങ്ങിൻതോപ്പുകളിലൂടെ കാറ്റ് വീശുന്നു.")
+        mode = st.radio("Scenes", list(SPLIT_MODES), format_func=SPLIT_MODES.get)
+        has_key = bool(settings.anthropic_api_key)
+        use_claude = st.checkbox("Write visual prompts with Claude", value=has_key, disabled=not has_key,
+                                 help=None if has_key else "Add ANTHROPIC_API_KEY to enable. Without it, "
+                                 "a simple placeholder prompt is used and you can edit each one below.")
+        if own_text.strip():
+            preview = split_script_into_scenes(own_text, mode)
+            st.caption(f"→ {len(preview)} scene(s), about "
+                       f"{sum(min(max(round(estimate_speech_seconds(n)), 3), 10) for n in preview)} seconds.")
+        if st.button("✍ Create project from my script", type="primary"):
+            with st.spinner("Preparing scenes…" + (" Claude is writing the visual prompts." if use_claude else "")):
+                try:
+                    set_project(project_from_own_script(own_text, settings, own_title, mode,
+                                                        use_claude=use_claude and has_key))
+                    st.rerun()
+                except ScriptGenerationError as exc:
+                    st.error(str(exc))
 
     project = current_project()
     if project:

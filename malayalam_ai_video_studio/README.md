@@ -2,7 +2,7 @@
 
 A Streamlit app that turns a topic into a finished **Malayalam short video**:
 
-1. **Script:** Claude writes a Malayalam script, split into scenes (narration + English visual prompt).
+1. **Script:** Claude writes a Malayalam script, split into scenes (narration + English visual prompt). Or **paste your own script**, and Claude only adds the visual prompts.
 2. **Visuals:** Runway generates one AI video clip per scene.
 3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice and **speaking speed**.
 4. **Subtitles:** Malayalam `.srt` + styled `.ass`, timed to the voice-over.
@@ -119,6 +119,15 @@ gTTS is free and needs no key, but it does need internet access to Google.
 - Turns on Anthropic's server-side refusal fallback (`fallbacks="default"`). If the model declines a request, the API retries it on a fallback model in the same call.
 - The system prompt asks for natural spoken Malayalam in Malayalam script (not Manglish). Visual prompts are in English with no on-screen text.
 - Every scene can be edited, added or removed in the UI before you spend video credits.
+
+### Using your own script
+Choose **✍ Use my own script** in the *Script* tab and paste your Malayalam narration.
+
+- **One scene per paragraph:** leave a blank line between scenes. Labels such as `രംഗം 1:` or `Scene 2 -` are removed automatically. A script with no blank lines is split automatically instead.
+- **Split automatically:** sentences are grouped into scenes of about 5 seconds, never more than about 10.
+- The app shows how many scenes and roughly how many seconds you'll get before you create the project.
+- **Your words are never changed.** Claude only writes an English visual prompt for each scene, plus a Malayalam title, caption and hashtags. Without an API key, every scene gets a simple placeholder prompt that you can edit before generating clips.
+- A title you type yourself is always used. Otherwise the app uses Claude's title, or the script's first few words.
 
 ### Visuals (Runway)
 - **Keyframe image → video** (default): `POST /v1/text_to_image` creates a keyframe, then `POST /v1/image_to_video` animates it. If you upload a reference image for a scene, that image is used instead of a generated keyframe.
