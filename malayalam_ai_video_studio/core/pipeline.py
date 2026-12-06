@@ -153,6 +153,29 @@ class Pipeline:
         out = self.store.path(self.project, "render", "logo_preview.jpg")
         return video_editor.preview_logo(first, logo, out, self.settings.width, self.settings.height)
 
+    # ---------- cover image ----------
+    def make_cover(self, include_logo: bool = True) -> Path:
+        """Cover image from the project's cover settings; saved as render/cover.jpg."""
+        p = self.project
+        if not p.scenes:
+            raise ValueError("The project has no scenes.")
+        p.cover_scene = min(max(int(p.cover_scene), 0), len(p.scenes) - 1)
+        scene = p.scenes[p.cover_scene]
+        clip = Path(scene.clip_path) if scene.clip_path and Path(scene.clip_path).exists() else None
+        # Stay inside the raw clip: it can be shorter than the scene it is looped over.
+        at = min(max(float(p.cover_time), 0.0), max(probe_duration(clip) - 0.1, 0.0)) if clip else 0.0
+        ass = self.store.path(p, "subtitles", "cover.ass")
+        ass.write_text(subtitle_generator.cover_ass(
+            p.cover_title if p.cover_title is not None else p.title,
+            self.settings.width, self.settings.height, self.settings.subtitle_font,
+            p.cover_position, p.cover_colour), encoding="utf-8")
+        out = self.store.path(p, "render", "cover.jpg")
+        video_editor.make_cover(clip, at, ass, out, self.settings.width, self.settings.height,
+                                self.settings.fonts_dir, self.logo_options() if include_logo else None)
+        p.cover_path = str(out)
+        self.save()
+        return out
+
     # ---------- render ----------
     def render(self, burn_subtitles: bool = True, progress: Progress = _noop) -> Path:
         media = [

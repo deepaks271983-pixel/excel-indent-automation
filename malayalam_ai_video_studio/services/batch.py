@@ -47,6 +47,9 @@ class BatchOptions:
     logo_position: str = "top-right"
     logo_size: float = 0.15
     logo_opacity: float = 0.85
+    make_cover: bool = True                # cover image (thumbnail) with the title
+    cover_position: str = "center"
+    cover_colour: str = "yellow"
 
 
 @dataclass
@@ -56,6 +59,7 @@ class BatchResult:
     project_id: str | None = None
     title: str = ""
     video_path: str | None = None
+    cover_path: str | None = None
     seconds: float = 0.0
     warnings: list[str] = field(default_factory=list)
     error: str = ""
@@ -113,6 +117,13 @@ def make_one(topic: str, options: BatchOptions, settings: Settings, store: Proje
         progress("rendering", 0.85)
         out = pipe.render(burn_subtitles=options.burn_subtitles)
         result.video_path, result.seconds = str(out), round(project.total_duration, 1)
+        if options.make_cover:
+            project.cover_position, project.cover_colour = options.cover_position, options.cover_colour
+            try:
+                result.cover_path = str(pipe.make_cover())
+            except Exception as exc:  # the video is fine; only the cover is missing
+                log.exception("Cover failed: %s", topic)
+                result.warnings.append(f"Cover image: {exc}")
         result.status = "done_with_warnings" if result.warnings else "done"
     except Exception as exc:  # one topic must not stop the batch
         log.exception("Batch topic failed: %s", topic)
@@ -146,11 +157,12 @@ def run_batch(topics: list[str], options: BatchOptions, settings: Settings, stor
 def write_summary(results: list[BatchResult], path: Path) -> Path:
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["topic", "status", "title", "seconds", "project_id", "video", "notes"])
+        writer.writerow(["topic", "status", "title", "seconds", "project_id", "video", "cover", "notes"])
         for r in results:
             notes = r.error or "; ".join(r.warnings)
             writer.writerow([r.topic, r.status, r.title, r.seconds, r.project_id or "",
-                             Path(r.video_path).name if r.video_path else "", notes])
+                             Path(r.video_path).name if r.video_path else "",
+                             Path(r.cover_path).name if r.cover_path else "", notes])
     return path
 
 
@@ -162,12 +174,15 @@ def safe_filename(text: str, limit: int = 40) -> str:
 
 
 def zip_videos(results: list[BatchResult], batch_dir: Path) -> Path:
-    """ZIP of every finished video (named 01_<title>.mp4 ...) plus summary.csv."""
+    """ZIP of every finished video (01_<title>.mp4 ...), its cover (01_<title>.jpg) and summary.csv."""
     target = batch_dir / "videos.zip"
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as zf:
         for i, r in enumerate(results, start=1):
+            name = f"{i:02d}_{safe_filename(r.title or r.topic)}"
             if r.video_path and Path(r.video_path).exists():
-                zf.write(r.video_path, f"{i:02d}_{safe_filename(r.title or r.topic)}.mp4")
+                zf.write(r.video_path, f"{name}.mp4")
+            if r.cover_path and Path(r.cover_path).exists():
+                zf.write(r.cover_path, f"{name}.jpg")
         summary = batch_dir / "summary.csv"
         if summary.exists():
             zf.write(summary, "summary.csv")

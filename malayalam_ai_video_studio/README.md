@@ -6,7 +6,7 @@ A Streamlit app that turns a topic into a finished **Malayalam short video**:
 2. **Visuals:** Runway generates one AI video clip per scene.
 3. **Voice-over:** gTTS (free) or Google Cloud / Azure Malayalam voices, with a **male or female** voice choice and **speaking speed**.
 4. **Subtitles:** Malayalam `.srt` + styled `.ass`, timed to the voice-over.
-5. **Edit:** FFmpeg fits each clip to its narration, joins the scenes, mixes in background music (lowered automatically under the voice), adds your **logo watermark**, burns in the subtitles and exports an MP4.
+5. **Edit:** FFmpeg fits each clip to its narration, joins the scenes, mixes in background music (lowered automatically under the voice), adds your **logo watermark**, burns in the subtitles and exports an MP4, plus a **cover image** (thumbnail) with the title.
 
 Default output is **9:16 (1080×1920)** for Reels / Shorts; 16:9 and 1:1 are also available.
 
@@ -186,6 +186,15 @@ In **5 · Edit & Export → 🏷 Logo / watermark**, upload a PNG, JPG or WEBP l
 - **👁 Preview logo** shows one frame with the logo, so you can check it before rendering.
 - The logo sits under the subtitles, so it never covers them. On 9:16 videos the app suggests a top corner, because Reels/Shorts cover the bottom corners with their own buttons.
 - The logo and its settings are saved with the project. **🗑 Remove logo** takes it off.
+
+### Cover image (thumbnail)
+In **5 · Edit & Export → 🖼 Cover image**, make a JPG cover to upload as the Reels cover or YouTube thumbnail.
+
+- Pick the **scene** and the **moment** in it for the background frame. A scene without a clip gets a dark background.
+- The title (the project title by default) is drawn in big letters in a dark box, at the **top, centre or bottom**, in **yellow or white**. It is drawn with libass, the same as the subtitles, so Malayalam letters join correctly.
+- Long titles wrap onto up to 4 lines, and a very long word is shrunk so it always stays inside the frame. Press Enter in the title box to choose the line breaks yourself.
+- On 9:16 the bottom position stays clear of the Reels/Shorts buttons. Your logo is added too, unless you untick it.
+- In batch mode every video gets a cover (it can be turned off), and the ZIP has `01_<title>.jpg` next to each video.
 
 ### Batch: several videos at once
 In **6 · Batch**, paste up to 20 topics, one per line. Blank lines, `#` comments and duplicates are ignored.

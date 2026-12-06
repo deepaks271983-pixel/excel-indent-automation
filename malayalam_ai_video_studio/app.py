@@ -25,6 +25,7 @@ from services.batch import (  # noqa: E402
     MAX_TOPICS, BatchOptions, estimate_runway_clips, parse_topics, run_batch, zip_videos,
 )
 from services import setup_check  # noqa: E402
+from services.subtitle_generator import COVER_COLOURS, COVER_POSITIONS  # noqa: E402
 from services.video_editor import LOGO_EXTENSIONS, LOGO_POSITIONS  # noqa: E402
 from services.script_generator import (  # noqa: E402
     SPLIT_MODES, TONES, ScriptGenerationError, demo_project, generate_script, project_from_own_script,
@@ -418,6 +419,51 @@ with tab_render:
             file_download("⬇ Download MP4", project.final_video_path, "video/mp4", "dl_mp4")
             st.text_area("Caption to post", project.description + "\n\n" + " ".join(project.hashtags))
 
+        with st.expander("🖼 Cover image (thumbnail)", expanded=bool(project.cover_path)):
+            st.caption("A still frame with the title in big letters. Upload it as the Reels cover "
+                       "or the YouTube thumbnail.")
+            pid = project.project_id
+            title_default = project.cover_title if project.cover_title is not None else project.title
+            project.cover_title = st.text_area("Title on the cover", title_default, height=80,
+                                               key=f"cover_title_{pid}",
+                                               help="Keep it short: 2–6 words read best. "
+                                                    "Press Enter to choose where lines break.")
+            c1, c2 = st.columns(2)
+            n_scenes = len(project.scenes)
+            project.cover_scene = c1.selectbox(
+                "Frame from scene", range(n_scenes), index=min(project.cover_scene, max(n_scenes - 1, 0)),
+                format_func=lambda i: f"Scene {i + 1}", key=f"cover_scene_{pid}") or 0
+            scene_len = project.scenes[project.cover_scene].scene_duration if n_scenes else 5.0
+            project.cover_time = c2.slider("Moment in the scene (s)", 0.0, max(float(scene_len), 0.5),
+                                           min(float(project.cover_time), float(scene_len)), 0.1,
+                                           key=f"cover_time_{pid}")
+            c3, c4, c5 = st.columns(3)
+            project.cover_position = c3.radio(
+                "Title position", COVER_POSITIONS, horizontal=True, key=f"cover_pos_{pid}",
+                index=COVER_POSITIONS.index(project.cover_position)
+                if project.cover_position in COVER_POSITIONS else 1, format_func=str.title)
+            colours = list(COVER_COLOURS)
+            project.cover_colour = c4.radio(
+                "Text colour", colours, horizontal=True, key=f"cover_colour_{pid}",
+                index=colours.index(project.cover_colour) if project.cover_colour in colours else 0,
+                format_func=str.title)
+            with_logo = c5.checkbox("Include logo", value=True, key=f"cover_logo_{pid}",
+                                    disabled=not (project.logo_path and Path(project.logo_path).exists()))
+            cover_clip = project.scenes[project.cover_scene].clip_path if n_scenes else None
+            if not (cover_clip and Path(cover_clip).exists()):
+                st.info("This scene has no clip yet, so the cover uses a dark background.")
+            if st.button("🖼 Make cover image"):
+                store.save(project)
+                try:
+                    pipeline().make_cover(include_logo=with_logo)
+                    st.rerun()
+                except Exception as exc:  # noqa: BLE001
+                    st.error(str(exc))
+            if project.cover_path and Path(project.cover_path).exists():
+                st.image(project.cover_path, width=280 if project.aspect == "9:16" else 480)
+                file_download("⬇ Download cover (JPG)", project.cover_path, "image/jpeg", "dl_cover")
+            store.save(project)
+
 # ---------------------------------------------------------------- 6. batch
 STATUS_LABELS = {"done": "✅ Done", "done_with_warnings": "⚠️ Done (some clips failed)", "failed": "❌ Failed"}
 
@@ -454,12 +500,22 @@ with tab_batch:
             b_logo_size = l2.slider("Size (% of width)", 5, 35, 15, key="batch_logo_size") / 100
             b_logo_op = l3.slider("Opacity (%)", 10, 100, 85, key="batch_logo_op") / 100
 
+        with st.expander("🖼 Cover image for every video"):
+            b_cover = st.checkbox("Make a cover image (title on a frame of the first scene)", value=True,
+                                  key="batch_cover")
+            k1, k2 = st.columns(2)
+            b_cover_pos = k1.radio("Title position", COVER_POSITIONS, index=1, horizontal=True,
+                                   format_func=str.title, key="batch_cover_pos")
+            b_cover_colour = k2.radio("Text colour", list(COVER_COLOURS), horizontal=True,
+                                      format_func=str.title, key="batch_cover_colour")
+
         options = BatchOptions(
             script_source=b_source, tone=b_tone, target_seconds=b_seconds, num_scenes=b_scenes,
             use_mock_video=use_mock, runway_mode=runway_mode, tts_provider=tts_name,
             voice_gender=b_gender, voice_speed=b_speed, burn_subtitles=b_burn,
             subtitle_max_chars=22 if aspect == "9:16" else 36,
             logo_position=b_logo_pos, logo_size=b_logo_size, logo_opacity=b_logo_op,
+            make_cover=b_cover, cover_position=b_cover_pos, cover_colour=b_cover_colour,
         )
 
         problems = []
@@ -507,6 +563,9 @@ with tab_batch:
                     with st.expander(f"▶ {i + 1}. {r.title or r.topic}"):
                         st.video(r.video_path)
                         file_download("⬇ Download MP4", r.video_path, "video/mp4", f"batch_dl_{i}")
+                        if r.cover_path and Path(r.cover_path).exists():
+                            st.image(r.cover_path, width=200)
+                            file_download("⬇ Download cover", r.cover_path, "image/jpeg", f"batch_cover_{i}")
                         if r.project_id and st.button("Open this project to edit", key=f"batch_open_{i}"):
                             st.session_state["project"] = store.load(r.project_id)
                             st.rerun()
