@@ -543,7 +543,122 @@ class BatchRunTests(unittest.TestCase):
 
             with zipfile.ZipFile(zip_videos(results, batch_dir)) as zf:
                 self.assertEqual(sorted(zf.namelist()),
-                                 ["01_വീഡിയോ_one.mp4", "03_വീഡിയോ_two.mp4", "summary.csv"])
+                                 ["01_വീഡിയോ_one.jpg", "01_വീഡിയോ_one.mp4",
+                                  "03_വീഡിയോ_two.jpg", "03_വീഡിയോ_two.mp4", "summary.csv"])
+            self.assertEqual(rows[0]["cover"], "cover.jpg")
+
+
+class CoverTextTests(unittest.TestCase):
+    def test_cover_ass_wraps_and_escapes_title(self):
+        ass = subtitle_generator.cover_ass("മൂന്നാർ യാത്ര {അറിയേണ്ടതെല്ലാം} 2026", 1080, 1920,
+                                           position="top", colour="white")
+        dialogue = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+        self.assertEqual(len(dialogue), 1)
+        self.assertNotIn("{", dialogue[0].split(",,", 1)[1])   # braces would start ASS override tags
+        self.assertIn(r"\N", dialogue[0])                       # wrapped onto several lines
+        style = next(line for line in ass.splitlines() if line.startswith("Style: Cover"))
+        fields = style.split(",")
+        self.assertEqual(fields[3], "&H00FFFFFF")               # white text
+        self.assertEqual(fields[15], "3")                       # opaque box behind the text
+        self.assertEqual(fields[18], "8")                       # top centre
+
+    def test_cover_lines_respect_width_and_limit(self):
+        lines = subtitle_generator.cover_title_lines("ഒന്ന് രണ്ട് മൂന്ന് നാല് അഞ്ച് ആറ് ഏഴ് എട്ട് ഒമ്പത് പത്ത്",
+                                                     1080, 1920)
+        self.assertLessEqual(len(lines), 4)
+        self.assertTrue(all(subtitle_generator._glyph_width(line) <= subtitle_generator._cover_line_limit(1080, 1920) or " " not in line for line in lines))
+        # Vowel signs take space on screen, so this title needs two lines on 9:16.
+        self.assertEqual(subtitle_generator.cover_title_lines("കേരളത്തിലെ മഴക്കാലം", 1080, 1920),
+                         ["കേരളത്തിലെ", "മഴക്കാലം"])
+        # A line break typed by the user is kept.
+        self.assertEqual(subtitle_generator.cover_title_lines("കേരളം\nമഴ", 1920, 1080), ["കേരളം", "മഴ"])
+
+    def test_cover_rejects_empty_title_and_bad_position(self):
+        with self.assertRaises(ValueError):
+            subtitle_generator.cover_ass("   ", 1080, 1920)
+        with self.assertRaises(ValueError):
+            subtitle_generator.cover_ass("കേരളം", 1080, 1920, position="middle")
+
+    def test_new_cover_fields_load_from_old_projects(self):
+        old = demo_project("x", "9:16").to_dict()
+        for key in ("cover_path", "cover_title", "cover_scene", "cover_time", "cover_position", "cover_colour"):
+            old.pop(key)
+        project = VideoProject.from_dict(old)
+        self.assertEqual((project.cover_title, project.cover_position, project.cover_colour),
+                         (None, "center", "yellow"))
+
+
+def _yellow_pixels(path: Path, width: int, height: int) -> list[tuple[int, int]]:
+    """(x, y) of bright yellow (title text) pixels, after scaling the image to width x height."""
+    import subprocess
+
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf", f"scale={width}:{height}",
+                          "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                         capture_output=True, check=True).stdout
+    return [((i // 3) % width, (i // 3) // width) for i in range(0, len(raw), 3)
+            if raw[i] > 200 and raw[i + 1] > 170 and raw[i + 2] < 90]
+
+
+def _yellow_rows(path: Path, width: int, height: int) -> list[int]:
+    """Rows (in tenths of the height) that contain title text."""
+    return sorted({y * 10 // height for _, y in _yellow_pixels(path, width, height)})
+
+
+@unittest.skipUnless(ffmpeg_available(), "FFmpeg not installed")
+class CoverRenderTests(unittest.TestCase):
+    def test_cover_is_full_size_with_title_where_chosen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ProjectStore(Path(tmp))
+            project = demo_project("x", "9:16")
+            project.scenes[0].clip_path = None          # no clip: dark background
+            store.save(project)
+            pipe = Pipeline(project, Settings(), store)
+
+            cover = pipe.make_cover()
+            self.assertEqual(Path(project.cover_path), cover)
+            import subprocess
+
+            size = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                   "stream=width,height", "-of", "csv=p=0", str(cover)],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+            self.assertEqual(size, "1080,1920")
+            self.assertTrue(set(_yellow_rows(cover, 216, 384)) <= {4, 5})   # title in the middle
+            self.assertTrue(_yellow_rows(cover, 216, 384))
+
+            project.cover_position = "top"
+            project.cover_title = "മഴ"
+            self.assertTrue(set(_yellow_rows(pipe.make_cover(), 216, 384)) <= {0, 1, 2})
+            self.assertEqual(store.load(project.project_id).cover_position, "top")
+
+    def test_long_titles_stay_inside_the_frame_in_every_format(self):
+        from config import ASPECT_PRESETS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for aspect, preset in ASPECT_PRESETS.items():
+                w, h = preset["width"], preset["height"]
+                for title in ("മൂന്നാർ യാത്ര: അറിയേണ്ടതെല്ലാം ഒറ്റനോട്ടത്തിൽ", "ഉത്തരവാദിത്വപ്പെട്ടവർക്കെല്ലാം"):
+                    ass = Path(tmp) / "cover.ass"
+                    ass.write_text(subtitle_generator.cover_ass(title, w, h), encoding="utf-8")
+                    out = video_editor.make_cover(None, 0, ass, Path(tmp) / "cover.jpg", w, h)
+                    sw, sh = w // 5, h // 5
+                    xs = [x for x, _ in _yellow_pixels(out, sw, sh)]
+                    self.assertTrue(xs, f"{aspect}: no title drawn")
+                    self.assertGreater(min(xs), sw * 0.03, f"{aspect}: {title} touches the left edge")
+                    self.assertLess(max(xs), sw * 0.97, f"{aspect}: {title} touches the right edge")
+
+    def test_cover_uses_frame_from_chosen_scene_clip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = ProjectStore(Path(tmp))
+            project = demo_project("x", "16:9")
+            store.save(project)
+            pipe = Pipeline(project, Settings(), store)
+            project.cover_scene, project.cover_position = 1, "bottom"
+            plain = _pixel(pipe.make_cover(), 960, 300)          # no clip yet: dark frame
+            pipe.generate_clip(1, use_mock=True)
+            project.cover_time = 99.0                            # past the clip end: clamped
+            from_clip = _pixel(pipe.make_cover(), 960, 300)
+            self.assertEqual(plain, (0x22, 0x22, 0x22))
+            self.assertNotEqual(from_clip, plain)
 
 
 class SetupCheckTests(unittest.TestCase):

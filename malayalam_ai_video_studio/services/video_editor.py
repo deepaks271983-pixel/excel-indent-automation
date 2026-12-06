@@ -191,3 +191,26 @@ def preview_logo(frame_source: Path | None, logo: LogoOptions, out_png: Path,
              f"crop={width}:{height},setsar=1[bg];{chain};[bg][logo]overlay={xy}:format=auto")
     run_ffmpeg([*inputs, "-i", str(logo.path), "-filter_complex", graph, "-frames:v", "1", "-q:v", "3", str(out_png)])
     return out_png
+
+
+def make_cover(frame_source: Path | None, at_seconds: float, ass_path: Path, out_jpg: Path,
+               width: int, height: int, fonts_dir: Path | None = None,
+               logo: LogoOptions | None = None) -> Path:
+    """Cover image: one frame of a clip (or a dark frame), optional logo, title from ``ass_path``."""
+    if frame_source and Path(frame_source).exists():
+        inputs = ["-ss", f"{max(at_seconds, 0.0):.3f}", "-i", str(Path(frame_source).resolve())]
+    else:
+        inputs = ["-f", "lavfi", "-i", f"color=c=0x222222:s={width}x{height}:d=1"]
+    parts = [f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
+             f"crop={width}:{height},setsar=1[bg]"]
+    current = "bg"
+    if logo:
+        inputs += ["-i", str(Path(logo.path).resolve())]
+        chain, xy = logo.filter("1:v", width)
+        parts += [chain, f"[bg][logo]overlay={xy}:format=auto[withlogo]"]
+        current = "withlogo"
+    cwd = ass_path.parent
+    parts.append(f"[{current}]ass={ass_path.name}{_fonts_dir_arg(fonts_dir, cwd)}")
+    run_ffmpeg([*inputs, "-filter_complex", ";".join(parts), "-frames:v", "1", "-q:v", "2",
+                str(out_jpg.resolve())], cwd=cwd)
+    return out_jpg

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 
 from core.models import Scene, SubtitleCue
@@ -76,6 +77,82 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         text = c.text.replace("{", "(").replace("}", ")").replace("\n", r"\N")
         events.append(f"Dialogue: 0,{_ass_time(c.start)},{_ass_time(c.end)},Default,,0,0,0,,{text}")
     return header + "\n".join(events) + "\n"
+
+
+COVER_POSITIONS = ("top", "center", "bottom")
+COVER_COLOURS = {"yellow": "&H0000E5FF", "white": "&H00FFFFFF"}   # ASS colours are &HAABBGGRR
+_ALIGNMENT = {"top": 8, "center": 5, "bottom": 2}
+
+
+def _ass_escape(text: str) -> str:
+    return text.replace("\\", "/").replace("{", "(").replace("}", ")")
+
+
+def _glyph_width(text: str) -> int:
+    """Rough on-screen width in letters: vowel signs such as ാ ി േ take space, virama and ZWJ don't."""
+    return sum(1 for c in text if unicodedata.category(c) not in ("Mn", "Cf"))
+
+
+def _cover_font_size(width: int, height: int) -> int:
+    return round(min(width * 0.10, height * 0.11))
+
+
+def _cover_line_limit(width: int, height: int) -> int:
+    """Letters per line that fit inside the side margins and box padding (bold Malayalam ≈ 0.55 em)."""
+    size = _cover_font_size(width, height)
+    usable = width * 0.88 - 2 * max(8, size // 4)
+    return max(6, int(usable / (size * 0.55)))
+
+
+def cover_title_lines(title: str, width: int, height: int) -> list[str]:
+    """Wrap the title into at most 4 lines that fit across the frame."""
+    limit = _cover_line_limit(width, height)
+    lines: list[str] = []
+    for part in (title or "").strip().splitlines():
+        current = ""
+        for word in part.split():
+            candidate = f"{current} {word}".strip()
+            if current and _glyph_width(candidate) > limit:
+                lines.append(current)
+                current = word
+            else:
+                current = candidate
+        if current:
+            lines.append(current)
+    return lines[:4]
+
+
+def cover_ass(title: str, width: int, height: int, font: str = "Noto Sans Malayalam",
+              position: str = "center", colour: str = "yellow") -> str:
+    """ASS file that draws a big title in a dark box, used for the cover image."""
+    if position not in COVER_POSITIONS:
+        raise ValueError(f"Unknown cover position: {position}")
+    lines = cover_title_lines(title, width, height)
+    if not lines:
+        raise ValueError("Type a title for the cover.")
+    limit = _cover_line_limit(width, height)
+    longest = max(_glyph_width(line) for line in lines)
+    font_size = _cover_font_size(width, height)
+    if longest > limit:                   # one very long word: shrink so it still fits
+        font_size = round(font_size * limit / longest)
+    pad = max(8, font_size // 4)
+    margin_v = round(height * (0.18 if height > width else 0.10))  # clear of Reels/Shorts buttons
+    text = r"\N".join(_ass_escape(line) for line in lines)
+    return f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {width}
+PlayResY: {height}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cover,{font},{font_size},{COVER_COLOURS.get(colour, COVER_COLOURS["yellow"])},&H000000FF,&H40000000,&H40000000,-1,0,0,0,100,100,0,0,3,{pad},0,{_ALIGNMENT[position]},{round(width * 0.06)},{round(width * 0.06)},{margin_v},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:10:00.00,Cover,,0,0,0,,{text}
+"""
 
 
 def write_subtitles(cues: list[SubtitleCue], srt_path: Path, ass_path: Path,

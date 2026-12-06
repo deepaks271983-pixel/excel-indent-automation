@@ -76,6 +76,12 @@ class VideoProject:
     logo_opacity: float = 0.85
     voice_speed: float = 1.0       # 1.0 = normal, 0.75 = slower, 1.25 = faster
     voice_used: str | None = None  # "<engine>:<gender>:<speed>" of the current voice-over
+    cover_path: str | None = None  # cover image / thumbnail (JPG)
+    cover_title: str | None = None # None = use the project title
+    cover_scene: int = 0           # scene the cover frame is taken from
+    cover_time: float = 1.0        # seconds into that scene's clip
+    cover_position: str = "center"
+    cover_colour: str = "yellow"
 
     @property
     def total_duration(self) -> float:
