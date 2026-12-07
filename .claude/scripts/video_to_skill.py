@@ -160,7 +160,7 @@ def extract_audio(video: Path, out: Path) -> Path | None:
     wav = out / "audio.wav"
     proc = subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video),
-         "-vn", "-ac", "1", "-ar", "16000", str(wav)],
+         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)],
         capture_output=True, text=True,
     )
     return wav if proc.returncode == 0 and wav.exists() and wav.stat().st_size > 1000 else None
@@ -169,8 +169,21 @@ def extract_audio(video: Path, out: Path) -> Path | None:
 def transcribe(wav: Path, model_name: str, language: str | None) -> tuple[list[dict], str | None]:
     from faster_whisper import WhisperModel
 
-    model = WhisperModel(model_name, device="auto", compute_type="int8")
-    segments, info = model.transcribe(str(wav), language=language, vad_filter=True)
+    try:
+        model = WhisperModel(model_name, device="auto", compute_type="int8")
+    except Exception as exc:  # usually the first-time model download failing
+        die(f"could not load whisper model '{model_name}': {exc}\n"
+            "The first run downloads it from huggingface.co; check your network, "
+            "or rerun with --no-transcript to keep just the frames.")
+    # Pass samples, not a path: faster-whisper's own decoder (PyAV) breaks across versions,
+    # and ffmpeg has already written 16 kHz mono 16-bit PCM.
+    import wave
+
+    import numpy as np
+
+    with wave.open(str(wav), "rb") as w:
+        audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+    segments, info = model.transcribe(audio, language=language, vad_filter=True)
     out = [
         {"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()}
         for s in segments if s.text.strip()
